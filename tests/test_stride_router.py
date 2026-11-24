@@ -1,4 +1,4 @@
-"""Testes dos endpoints da API STRIDE (/stride e /stride/analyze)."""
+"""Tests for STRIDE API endpoints (/stride and /stride/analyze)."""
 from datetime import datetime
 from fastapi.testclient import TestClient
 import pytest
@@ -87,6 +87,7 @@ def test_post_stride_analyze_with_nodes_edges(client):
 def test_get_stride_invalid_url(client):
     response = client.get("/stride?url=invalid-url")
     assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid URL"
 
 
 def test_get_stride_with_cached_dfd(client):
@@ -116,3 +117,47 @@ def test_get_stride_with_cached_dfd(client):
     assert data["repository"] == "test-org/test-repo"
     assert "total_findings" in data
     assert "findings" in data
+
+
+def test_get_stride_rate_limit(client, monkeypatch):
+    monkeypatch.setattr(client.app.state.guard.limiter, "check", lambda cid: 5.0)
+    response = client.get("/stride?url=https://github.com/test-org/rate-limit-repo")
+    assert response.status_code == 429
+    assert response.json()["detail"] == "Too many requests: please try again later"
+
+
+def test_get_stride_server_busy(client, monkeypatch):
+    monkeypatch.setattr(client.app.state.guard.limiter, "check", lambda cid: 0.0)
+
+    async def mock_lease():
+        return None
+
+    monkeypatch.setattr(client.app.state.guard, "lease", mock_lease)
+    response = client.get("/stride?url=https://github.com/test-org/busy-repo")
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Server busy: please try again later"
+
+
+def test_get_stride_github_error_translated(client, monkeypatch):
+    from app.services.github import GitHubError
+
+    async def mock_fail(*args, **kwargs):
+        raise GitHubError(404, "Repositório não encontrado ou privado")
+
+    monkeypatch.setattr("app.routers.stride._analyse_repository", mock_fail)
+    response = client.get("/stride?url=https://github.com/test-org/nonexistent")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Repository not found or private"
+
+
+def test_get_stride_http_error(client, monkeypatch):
+    import httpx
+
+    async def mock_fail(*args, **kwargs):
+        raise httpx.ConnectError("Network failure")
+
+    monkeypatch.setattr("app.routers.stride._analyse_repository", mock_fail)
+    response = client.get("/stride?url=https://github.com/test-org/network-error")
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Failed to contact GitHub"
+
