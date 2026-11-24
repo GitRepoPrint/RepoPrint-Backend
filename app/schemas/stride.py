@@ -1,4 +1,4 @@
-"""Modelos Pydantic para o motor de análise de ameaças STRIDE."""
+"""Pydantic models for the STRIDE threat analysis engine."""
 from typing import Literal
 from pydantic import BaseModel, Field
 

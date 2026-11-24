@@ -31,12 +31,13 @@ def test_an_unlisted_origin_gets_no_permission(monkeypatch):
     assert "access-control-allow-origin" not in response.headers
 
 
-def test_the_browser_preflight_is_answered_for_get_only(monkeypatch):
+def test_the_browser_preflight_is_answered_for_allowed_methods(monkeypatch):
     client= client_for(monkeypatch, "https://app.test")
     ok= client.options("/dfd", headers={"Origin": "https://app.test", "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "accept"})
     assert ok.status_code == 200
     assert ok.headers["access-control-allow-origin"] == "https://app.test"
-    assert ok.headers["access-control-allow-methods"] == "GET"
+    assert "GET" in ok.headers["access-control-allow-methods"]
+    assert "POST" in ok.headers["access-control-allow-methods"]
     denied= client.options("/dfd", headers={"Origin": "https://app.test", "Access-Control-Request-Method": "DELETE"})
     assert denied.status_code == 400
 
