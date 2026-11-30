@@ -8,7 +8,7 @@ Regras que valem para as duas implementações (os testes em tests/test_history_
 
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, AsyncIterator, Protocol
 
 from pymongo import ASCENDING, DESCENDING
 from pymongo.asynchronous.collection import AsyncCollection
@@ -60,6 +60,13 @@ class SnapshotStore(Protocol):
     async def delete_for_repository(self, user_id: str, repository_id: str) -> int: ...
     async def delete_for_user(self, user_id: str) -> int: ...
     async def export_for_user(self, user_id: str) -> list[dict]: ...
+    # Manutenção (rodar a chave mestra): a única operação que percorre os registos de todos os utilizadores. Só o script de rotação a usa
+    def maintenance_iter_crypto(self) -> AsyncIterator[SnapshotRecord]: ...
+    async def maintenance_update_crypto(self, snapshot_id: str, expected: Sealed, new: Sealed) -> bool: ...
+
+
+# A rotação só muda a forma como a chave de dados está embrulhada; o conteúdo cifrado nunca é lido nem reescrito
+WRAPPING= ("key_id", "wrapped_key", "wrap_nonce")
 
 
 def _exported(record: SnapshotRecord) -> dict:
@@ -119,6 +126,17 @@ class InMemorySnapshotStore:
         _text(user_id)
         return [_exported(r) for r in sorted(self._records.values(), key=lambda r: r.created_at) if r.user_id== user_id]
 
+    async def maintenance_iter_crypto(self):
+        for record in list(self._records.values()):
+            yield record
+
+    async def maintenance_update_crypto(self, snapshot_id, expected, new):
+        record= self._records.get(snapshot_id)
+        if record is None or any(record.crypto[field] != expected[field] for field in WRAPPING):
+            return False
+        record.crypto= {**record.crypto, **{field: new[field] for field in WRAPPING}}
+        return True
+
 
 class MongoSnapshotStore:
     def __init__(self, collection: AsyncCollection):
@@ -169,3 +187,14 @@ class MongoSnapshotStore:
         _text(user_id)
         cursor= self._collection.find({"user_id": user_id}, projection={"crypto": 0}).sort("created_at", ASCENDING)
         return [_exported(_record(document)) async for document in cursor]
+
+    async def maintenance_iter_crypto(self):
+        cursor= self._collection.find({}, projection={"crypto.ciphertext": 0, "summary": 0})
+        async for document in cursor:
+            yield _record(document)
+
+    async def maintenance_update_crypto(self, snapshot_id, expected, new):
+        # só se o registo continua como se leu: se entretanto mudou, não se mexe (a rotação repete-se sem problema)
+        guard= {f"crypto.{field}": expected[field] for field in WRAPPING}
+        result= await self._collection.update_one({"_id": snapshot_id, **guard}, {"$set": {f"crypto.{field}": new[field] for field in WRAPPING}})
+        return result.modified_count== 1

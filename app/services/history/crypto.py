@@ -109,6 +109,10 @@ class Keyring:
         except (InvalidTag, ValueError, KeyError, TypeError):
             raise HistoryCryptoError(OPEN_FAILED)
 
+    def verify(self, sealed: Sealed, aad: bytes) -> None:
+        """Confirma que a chave de dados se abre (com o AAD certo) sem tocar no conteúdo."""
+        self._data_key(sealed, aad)
+
     def rewrap(self, sealed: Sealed, aad: bytes) -> Sealed:
         """Passa a chave de dados para a chave mestra ativa. O conteúdo cifrado fica exatamente igual."""
         if sealed["key_id"]== self.active_id:

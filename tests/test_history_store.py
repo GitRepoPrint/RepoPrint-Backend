@@ -178,3 +178,25 @@ async def test_mongo_expiry_is_configured_on_the_expires_at_field():
 
     assert any(index.get("expireAfterSeconds")== 0 and index["key"]== [("expires_at", 1)] for index in indexes.values())
     assert any(index["key"]== [("user_id", 1), ("repository_id", 1), ("created_at", -1)] for index in indexes.values())
+
+
+async def test_maintenance_can_walk_and_replace_the_crypto_of_every_users_records(store):
+    first, second= record(user="user-1"), record(user="user-2")
+    await store.insert(first)
+    await store.insert(second)
+
+    seen= {item.id: item async for item in store.maintenance_iter_crypto()}
+
+    assert set(seen)== {first.id, second.id} and seen[first.id].crypto== SEALED and seen[first.id].user_id== "user-1"
+    replacement= {**SEALED, "key_id": "k2", "wrapped_key": b"new"}
+    assert await store.maintenance_update_crypto(first.id, SEALED, replacement) is True
+    assert (await store.get("user-1", "repo-1", first.id)).crypto== replacement
+    assert (await store.get("user-2", "repo-1", second.id)).crypto== SEALED
+
+
+async def test_maintenance_does_not_replace_a_record_that_changed_in_the_meantime(store):
+    saved= record()
+    await store.insert(saved)
+
+    assert await store.maintenance_update_crypto(saved.id, {**SEALED, "wrapped_key": b"stale"}, {**SEALED, "key_id": "k2"}) is False
+    assert (await store.get("user-1", "repo-1", saved.id)).crypto== SEALED
