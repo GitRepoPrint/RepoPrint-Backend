@@ -65,6 +65,13 @@ def _mongo() -> AsyncMongoClient:
     return AsyncMongoClient(settings.mongo_url.get_secret_value(), serverSelectionTimeoutMS=3000, appname="repoprint-history")
 
 
+async def optional_history_store() -> MongoSnapshotStore | None:
+    """Para apagar e exportar não são precisas chaves (só se abre conteúdo cifrado ao ler um registo): basta haver MongoDB."""
+    if not settings.mongo_url:
+        return None
+    return MongoSnapshotStore(_mongo()[settings.mongo_db][COLLECTION])
+
+
 _indexed= False
 
 
