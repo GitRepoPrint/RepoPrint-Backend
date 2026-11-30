@@ -16,10 +16,10 @@ uv run pytest
 | `GET /github/activity?url=` | commit, contributor and pull-request metrics |
 | `GET /dfd?url=&group_by=directory\|file` | the code-level data flow diagram, as a graph (`docs/dfd-schema.md` in the root repository) |
 | `GET /dfd/stream?url=&group_by=` | the same analysis as NDJSON, one JSON line per event, so a page can show real progress (see below) |
-| `POST /repositories/{id}/history/snapshots` | saves the current DFD and/or Git statistics of one of your repositories (see "Analysis history") |
-| `GET /repositories/{id}/history/snapshots?kind=` | the saved snapshots' summaries, newest first |
-| `GET /repositories/{id}/history/snapshots/{snapshot_id}` | one snapshot with its full, decrypted content |
-| `DELETE /repositories/{id}/history/snapshots/{snapshot_id}` | deletes a snapshot |
+| `POST /repositories/{id}/history/snapshots` | records the analysis of one of your repositories: takes the diagram (`{"dfd": {...}}`, optional), adds the Git statistics itself. 201 if new, 200 if that commit was already recorded (see "Analysis history") |
+| `GET /repositories/{id}/history/snapshots` | the recorded analyses' summaries, newest first |
+| `GET /repositories/{id}/history/snapshots/{snapshot_id}` | one recorded analysis, decrypted: `payload.dfd` and `payload.git` |
+| `DELETE /repositories/{id}/history/snapshots/{snapshot_id}` | deletes one |
 
 ## Settings
 
@@ -38,9 +38,10 @@ Read from the environment or from a `.env` file.
 | `HISTORY_MASTER_KEYS` | none | `id:key,id:key`, each key 32 random bytes in base64. Protects every snapshot's data key. |
 | `HISTORY_ACTIVE_KEY_ID` | none | Which of those keys encrypts new snapshots. |
 | `HISTORY_RETENTION_DAYS` | `365` | After this, MongoDB deletes the snapshot by itself. |
-| `HISTORY_MAX_PER_REPO` | `50` | Snapshots one user may keep per repository. |
+| `HISTORY_MAX_PER_REPO` | `50` | Analyses one user keeps per repository; when full, the oldest makes room. |
+| `HISTORY_MIN_INTERVAL_MINUTES` | `60` | The same commit is not recorded again before this (`0` turns it off). |
 | `HISTORY_MAX_PAYLOAD_BYTES` | `12582912` | Largest snapshot (BSON, before compression). |
-| `HISTORY_RATE_LIMIT`, `HISTORY_RATE_WINDOW_SECONDS` | `10`, `60` | New snapshots one user may save per window (`0` turns it off). |
+| `HISTORY_RATE_LIMIT`, `HISTORY_RATE_WINDOW_SECONDS` | `10`, `60` | Recordings one user may make per window (`0` turns it off). |
 
 ### How the code is read
 
@@ -92,27 +93,29 @@ already cached is a single `result` line. If the client disconnects the work sto
 There is still no authentication: every client is anonymous. When the platform's login exists, `/dfd` should require it.
 ## Analysis history
 
-A snapshot is a saved copy of one analysis (`dfd` or `git` today) of one of your repositories, so you can look back at it later. `POST .../snapshots` takes only `{"kinds": ["dfd", "git"]}`: the server runs the analyses itself, through the same code as `GET /dfd` and `GET /github/activity` (rate limits, caches and private-repository access included). Nothing the client sends is stored.
+Opening a repository's dashboard records that analysis, so it can be looked at later. An entry is a whole analysis: the data flow diagram and the Git statistics together. `POST .../snapshots` takes only the diagram, which the browser builds (configuration and code are merged there, so the server cannot rebuild it): it is validated strictly (shape, unique ids, connections between existing components, size) and must be about the repository it is recorded under. The Git statistics always come from the server, through the same code as `GET /github/activity`, and anything the client sends for them is ignored.
+
+**Not repeated, never full.** The same commit is not recorded again within `HISTORY_MIN_INTERVAL_MINUTES` when the earlier entry already has every part (the answer is then 200 with that entry). When a repository reaches `HISTORY_MAX_PER_REPO` entries the oldest one makes room, so the automatic save keeps working.
 
 **What is stored** (MongoDB, collection `analysis_snapshots`):
 
 | Plain text | Encrypted |
 |---|---|
-| id, owner, repository, kind, schema version, dates, commit, branch, and a `summary` of counts (nodes, edges, commits, contributors...) | the full analysis: BSON, compressed with zlib, sealed with AES-256-GCM |
+| id, owner, repository, kind (`analysis`), dates, commit, branch, and a `summary` with the parts present and counts for each (nodes, edges, commits, contributors...) | the full analysis `{dfd, git}`: BSON, compressed with zlib, sealed with AES-256-GCM |
 
-Listing only reads the plain part, so it never decrypts anything. A snapshot is decrypted only when its owner opens it, and that read is audited (identifiers only, never content).
+Listing only reads the plain part, so it never decrypts anything. An entry is decrypted only when its owner opens it, and that read is audited (identifiers only, never content).
 
-**Encryption.** Every snapshot has its own random data key. That key is itself encrypted with a master key from `HISTORY_MASTER_KEYS`, which only lives in the environment, never in the database. The record's id, owner, kind and schema version are bound to the ciphertext, so copying it to another record or user makes it unreadable. A copy of the database or a dump therefore holds only ciphertext. It does not protect against someone who has both the database and the master keys, such as a compromised backend.
+**Encryption.** Every entry has its own random data key. That key is itself encrypted with a master key from `HISTORY_MASTER_KEYS`, which only lives in the environment, never in the database. The record's id, owner, kind and schema version are bound to the ciphertext, so copying it to another record or user makes it unreadable. A copy of the database or a dump therefore holds only ciphertext. It does not protect against someone who has both the database and the master keys, such as a compromised backend.
 
 Generate a key with `python -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"`.
 
-**Access.** Every query is filtered by the signed-in user; someone else's repository or snapshot answers 404. Responses are `Cache-Control: no-store`. Saving is rate limited per user and capped per repository.
+**Access.** Every query is filtered by the signed-in user; someone else's repository or entry answers 404. Responses are `Cache-Control: no-store`. Recording is rate limited per user.
 
-**Your data.** `GET /me/export` lists each snapshot's metadata and summary (not the encrypted content, which you open through the history endpoints). Deleting a repository or your account deletes its snapshots first; if MongoDB is down the request fails with 503 before anything else is deleted, so it can simply be repeated.
+**Your data.** `GET /me/export` lists each entry's metadata and summary (not the encrypted content, which you open through the history endpoints). Deleting a repository or your account deletes its entries first; if MongoDB is down the request fails with 503 before anything else is deleted, so it can simply be repeated.
 
 **Rotating the master key.** Add the new key next to the old one in `HISTORY_MASTER_KEYS`, set `HISTORY_ACTIVE_KEY_ID` to the new id, then run `uv run python -m scripts.rotate_history_key --check` followed by `uv run python -m scripts.rotate_history_key`. It only re-wraps the data keys (the content is not read or rewritten) and can be repeated. When it reports no failures, remove the old key. The `scripts/` folder is not in the Docker image, so run it from a checkout.
 
-**Adding another kind** (STRIDE, LINDDUN): add an entry to `KINDS` in `app/services/history/kinds.py` and a producer in `app/routers/history.py`. The storage and the endpoints do not change.
+**Adding another part** (STRIDE, LINDDUN): add an entry to `PARTS` in `app/services/history/kinds.py` and give `record_snapshot` in `app/routers/history.py` its data. The storage and the other endpoints do not change.
 
 **Tests.** `uv run pytest` runs everything that does not need a database. The MongoDB tests empty their collection, so they only run when `MONGO_URL` is set and `MONGO_DB` ends in `_test`:
 
