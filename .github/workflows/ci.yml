@@ -100,7 +100,7 @@ jobs:
           image-ref: repoprint-backend:ci
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          exit-code: "0"
+          exit-code: "1"
 
       - name: Log in to GHCR
         if: github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'main')
