@@ -22,6 +22,7 @@ def test_history_has_conservative_default_limits():
     assert settings.mongo_db== "repoprint"
     assert settings.history_retention_days== 365
     assert settings.history_max_per_repo== 50
+    assert settings.history_min_interval_minutes== 60
     assert settings.history_max_payload_bytes== 12 * 1024 * 1024
     assert settings.history_rate_limit== 10
     assert settings.history_rate_window_seconds== 60

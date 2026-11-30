@@ -1,5 +1,6 @@
 import os
 import uuid
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -17,14 +18,14 @@ from app.services.history.service import HistoryService
 from app.services.history.store import InMemorySnapshotStore
 from main import app
 
-from test_history_service import activity, graph
+from test_history_service import activity, big_graph, graph
 
 pytestmark= pytest.mark.anyio
 
 ANA= User(id=uuid.uuid4(), keycloak_sub="sub-ana", email="ana@example.com")
 BIA= User(id=uuid.uuid4(), keycloak_sub="sub-bia", email="bia@example.com")
-ANA_REPO= Repository(id=uuid.uuid4(), user_id=ANA.id, url="https://github.com/octo/app", provider="github", name="octo/app", is_private=True)
-BIA_REPO= Repository(id=uuid.uuid4(), user_id=BIA.id, url="https://github.com/octo/other", provider="github", name="octo/other", is_private=False)
+ANA_REPO= Repository(id=uuid.uuid4(), user_id=ANA.id, url="https://github.com/o/r", provider="github", name="o/r", is_private=True)
+BIA_REPO= Repository(id=uuid.uuid4(), user_id=BIA.id, url="https://github.com/o/other", provider="github", name="o/other", is_private=False)
 
 
 class SpyKeyring(Keyring):
@@ -43,14 +44,8 @@ class World:
         self.calls: list[str]= []
         self.audited: list[tuple]= []
         self.fail_with: Exception | None= None
-        self.dfd, self.git= graph(), activity()
+        self.git= activity()
         SpyKeyring.opened= 0
-
-        async def produce_dfd(request, user, session, repository):
-            self.calls.append("dfd")
-            if self.fail_with:
-                raise self.fail_with
-            return self.dfd
 
         async def produce_git(request, user, session, repository):
             self.calls.append("git")
@@ -58,15 +53,12 @@ class World:
                 raise self.fail_with
             return self.git
 
-        monkeypatch.setattr(history_router, "produce_dfd", produce_dfd)
         monkeypatch.setattr(history_router, "produce_git", produce_git)
-        monkeypatch.setitem(history_router.PRODUCERS, "dfd", produce_dfd)
-        monkeypatch.setitem(history_router.PRODUCERS, "git", produce_git)
         monkeypatch.setattr(audit, "record", lambda session, action, **kwargs: self.audited.append((action, kwargs)))
 
     def build(self, **limits) -> HistoryService:
-        return HistoryService(self.store, SpyKeyring({"k1": os.urandom(32)}, "k1"), retention_days=365,
-                              max_per_repo=limits.get("max_per_repo", 50), max_payload_bytes=limits.get("max_payload_bytes", 1_000_000))
+        return HistoryService(self.store, SpyKeyring({"k1": os.urandom(32)}, "k1"), retention_days=365, max_per_repo=limits.get("max_per_repo", 50),
+                              max_payload_bytes=limits.get("max_payload_bytes", 1_000_000), min_interval=limits.get("min_interval", timedelta(hours=1)))
 
 
 @pytest.fixture
@@ -100,8 +92,8 @@ def base(repository=ANA_REPO) -> str:
     return f"/repositories/{repository.id}/history/snapshots"
 
 
-async def save(http, kinds=("dfd", "git"), repository=ANA_REPO):
-    return await http.post(base(repository), json={"kinds": list(kinds)})
+async def save(http, body=None, repository=ANA_REPO):
+    return await http.post(base(repository), json={"dfd": graph()} if body is None else body)
 
 
 # --- quem pode ----------------------------------------------------------------------------------------------------------
@@ -110,7 +102,7 @@ async def save(http, kinds=("dfd", "git"), repository=ANA_REPO):
 async def test_every_endpoint_needs_a_signed_in_user(no_database, http):
     snapshot= uuid.uuid4()
     for method, path in [("POST", base()), ("GET", base()), ("GET", f"{base()}/{snapshot}"), ("DELETE", f"{base()}/{snapshot}")]:
-        response= await http.request(method, path, json={"kinds": ["dfd"]} if method== "POST" else None)
+        response= await http.request(method, path, json={} if method== "POST" else None)
         assert response.status_code== 401, (method, path)
 
 
@@ -119,9 +111,8 @@ async def test_someone_elses_repository_looks_like_it_does_not_exist(world, http
     world.current= BIA
     world.calls.clear()
 
-    for method, path in [("POST", base(ANA_REPO)), ("GET", base(ANA_REPO)), ("GET", f"{base(ANA_REPO)}/{created[0]['id']}"),
-                         ("DELETE", f"{base(ANA_REPO)}/{created[0]['id']}")]:
-        response= await http.request(method, path, json={"kinds": ["dfd"]} if method== "POST" else None)
+    for method, path in [("POST", base(ANA_REPO)), ("GET", base(ANA_REPO)), ("GET", f"{base(ANA_REPO)}/{created['id']}"), ("DELETE", f"{base(ANA_REPO)}/{created['id']}")]:
+        response= await http.request(method, path, json={"dfd": graph()} if method== "POST" else None)
         assert response.status_code== 404, (method, path)
     assert world.calls== []
 
@@ -130,10 +121,10 @@ async def test_a_snapshot_id_from_one_repository_does_not_work_under_another(wor
     created= (await save(http)).json()
     world.current= BIA
 
-    assert (await http.get(f"{base(BIA_REPO)}/{created[0]['id']}")).status_code== 404
-    assert (await http.delete(f"{base(BIA_REPO)}/{created[0]['id']}")).status_code== 404
+    assert (await http.get(f"{base(BIA_REPO)}/{created['id']}")).status_code== 404
+    assert (await http.delete(f"{base(BIA_REPO)}/{created['id']}")).status_code== 404
     world.current= ANA
-    assert (await http.get(f"{base(ANA_REPO)}/{created[0]['id']}")).status_code== 200
+    assert (await http.get(f"{base(ANA_REPO)}/{created['id']}")).status_code== 200
 
 
 async def test_a_repository_that_does_not_exist_is_a_404_and_a_bad_id_is_a_422(world, http):
@@ -142,39 +133,68 @@ async def test_a_repository_that_does_not_exist_is_a_404_and_a_bad_id_is_a_422(w
     assert (await http.get(f"{base()}/not-a-uuid")).status_code== 422
 
 
-# --- criar ---------------------------------------------------------------------------------------------------------------
+# --- guardar -------------------------------------------------------------------------------------------------------------
 
 
-async def test_saving_runs_the_analyses_on_the_server_and_returns_summaries_only(world, http):
+async def test_saving_takes_the_diagram_from_the_browser_and_the_git_statistics_from_the_server(world, http):
     response= await save(http)
 
     assert response.status_code== 201
     body= response.json()
-    assert {item["kind"] for item in body}== {"dfd", "git"} and world.calls== ["dfd", "git"]
-    dfd= next(item for item in body if item["kind"]== "dfd")
-    assert dfd["summary"]["nodes"]== 4 and dfd["id"] and dfd["created_at"] and dfd["expires_at"]
-    assert all("payload" not in item and "crypto" not in item for item in body)
-    assert "Postgres" not in response.text
+    assert world.calls== ["git"]
+    assert body["summary"]["parts"]== ["dfd", "git"]
+    assert body["summary"]["dfd"]["nodes"]== 4 and body["summary"]["git"]["total_commits"]== 120
+    assert body["id"] and body["created_at"] and body["expires_at"] and body["commit_sha"]== "deadbeef" and body["branch"]== "main"
+    assert "payload" not in body and "crypto" not in body and "Postgres" not in response.text
 
 
-async def test_the_body_cannot_carry_content_to_store(world, http):
-    response= await http.post(base(), json={"kinds": ["dfd"], "payload": {"evil": True}, "summary": {"nodes": 999}})
+async def test_the_diagram_is_optional_so_the_git_statistics_are_kept_even_if_it_failed(world, http):
+    response= await http.post(base(), json={})
+
+    assert response.status_code== 201 and response.json()["summary"]["parts"]== ["git"]
+
+
+async def test_git_statistics_sent_by_the_client_are_ignored(world, http):
+    response= await http.post(base(), json={"dfd": graph(), "git": {"total_commits": 999_999}, "summary": {"nodes": 999}})
 
     assert response.status_code== 201
-    stored= (await http.get(base())).json()[0]
-    assert stored["summary"]["nodes"]== 4
-    assert "evil" not in str((await http.get(f"{base()}/{stored['id']}")).json())
+    opened= (await http.get(f"{base()}/{response.json()['id']}")).json()
+    assert opened["payload"]["git"]["total_commits"]== 120
+    assert response.json()["summary"]["git"]["total_commits"]== 120
 
 
-@pytest.mark.parametrize("body", [{}, {"kinds": []}, {"kinds": ["stride"]}, {"kinds": ["dfd", "dfd"]}, {"kinds": "dfd"}, {"kinds": [{"$ne": 1}]}])
-async def test_the_requested_kinds_are_validated(world, http, body):
-    response= await http.post(base(), json=body)
+async def test_saving_the_same_commit_again_returns_the_existing_entry_without_creating_another(world, http):
+    first= await save(http)
+    again= await save(http)
+
+    assert first.status_code== 201 and again.status_code== 200
+    assert again.json()["id"]== first.json()["id"]
+    assert len(await world.store.list(str(ANA.id), str(ANA_REPO.id)))== 1
+    assert [action for action, _ in world.audited]== ["history.created"]
+
+
+@pytest.mark.parametrize("dfd", [
+    "not a diagram",
+    {"nodes": "many"},
+    graph(schema_version="9"),
+    graph(edges=[{"id": "e", "source": "process:app", "target": "ghost", "label": "x", "provenance": {"source": "code", "confidence": "high", "evidence": [{}]}}]),
+])
+async def test_a_malformed_diagram_is_refused_and_nothing_is_stored(world, http, dfd):
+    response= await http.post(base(), json={"dfd": dfd})
 
     assert response.status_code== 422
-    assert world.calls== []
+    assert await world.store.count(str(ANA.id), str(ANA_REPO.id))== 0
 
 
-async def test_when_an_analysis_fails_nothing_is_stored(world, http):
+async def test_a_diagram_of_another_repository_is_refused(world, http):
+    response= await http.post(base(), json={"dfd": graph(repository={"owner": "someone", "repo": "else"})})
+
+    assert response.status_code== 422
+    assert await world.store.count(str(ANA.id), str(ANA_REPO.id))== 0
+    assert "someone" not in response.text
+
+
+async def test_when_the_git_statistics_cannot_be_read_nothing_is_stored(world, http):
     world.fail_with= HTTPException(502, "Falha ao contactar o GitHub")
 
     response= await save(http)
@@ -183,77 +203,78 @@ async def test_when_an_analysis_fails_nothing_is_stored(world, http):
     assert await world.store.count(str(ANA.id), str(ANA_REPO.id))== 0
 
 
-async def test_the_limit_per_repository_is_a_conflict_and_does_no_work(world, http):
-    world.service= world.build(max_per_repo=1)
-
-    first= await save(http, ["dfd"])
-    second= await save(http, ["git"])
-
-    assert first.status_code== 201 and second.status_code== 409
-    assert world.calls== ["dfd"]
-
-
 async def test_too_many_saves_in_a_short_time_are_rate_limited(world, http):
     app.state.history_limiter= RateLimiter(2, 60)
+    world.service= world.build(min_interval=timedelta(0))
 
-    statuses= [(await save(http, ["dfd"])).status_code for _ in range(3)]
+    statuses= [(await save(http)).status_code for _ in range(3)]
 
     assert statuses== [201, 201, 429]
-    assert world.calls== ["dfd", "dfd"]
-    assert int((await save(http, ["dfd"])).headers["Retry-After"]) >= 1
+    assert int((await save(http)).headers["Retry-After"]) >= 1
 
 
 async def test_the_rate_limit_is_per_user(world, http):
     app.state.history_limiter= RateLimiter(1, 60)
 
-    assert (await save(http, ["dfd"])).status_code== 201
-    assert (await save(http, ["dfd"])).status_code== 429
+    assert (await save(http)).status_code== 201
+    assert (await save(http)).status_code== 429
     world.current= BIA
-    assert (await save(http, ["dfd"], BIA_REPO)).status_code== 201
+    world.git= activity(repo="other")
+    assert (await http.post(base(BIA_REPO), json={})).status_code== 201
 
 
 async def test_an_oversized_analysis_is_refused_and_nothing_is_stored(world, http):
     world.service= world.build(max_payload_bytes=3000)
-    world.dfd= graph(nodes=graph()["nodes"] * 200)
 
-    response= await save(http, ["git", "dfd"])
+    response= await save(http, {"dfd": big_graph()})
 
     assert response.status_code== 413
     assert await world.store.count(str(ANA.id), str(ANA_REPO.id))== 0
+
+
+async def test_a_full_history_makes_room_instead_of_refusing(world, http):
+    world.service= world.build(max_per_repo=2, min_interval=timedelta(0))
+    ids= []
+    for number in range(3):
+        world.git= activity(commit_sha=f"c{number}")
+        response= await save(http)
+        assert response.status_code== 201
+        ids.append(response.json()["id"])
+
+    kept= [item["id"] for item in (await http.get(base())).json()]
+    assert kept== [ids[2], ids[1]]
 
 
 # --- ler -----------------------------------------------------------------------------------------------------------------
 
 
 async def test_the_list_shows_summaries_newest_first_and_never_decrypts(world, http):
-    await save(http, ["dfd"])
-    await save(http, ["git"])
+    world.service= world.build(min_interval=timedelta(0))
+    world.git= activity(commit_sha="first")
+    await save(http)
+    world.git= activity(commit_sha="second")
+    await save(http)
     SpyKeyring.opened= 0
 
     response= await http.get(base())
 
     assert response.status_code== 200
-    assert [item["kind"] for item in response.json()]== ["git", "dfd"]
+    assert [item["commit_sha"] for item in response.json()]== ["second", "first"]
     assert all("payload" not in item for item in response.json())
     assert SpyKeyring.opened== 0
     assert response.headers["Cache-Control"]== "no-store"
 
 
-async def test_the_list_can_be_filtered_by_kind(world, http):
-    await save(http)
-
-    assert [item["kind"] for item in (await http.get(base(), params={"kind": "git"})).json()]== ["git"]
-    assert (await http.get(base(), params={"kind": "stride"})).status_code== 422
-
-
-async def test_opening_a_snapshot_returns_the_decrypted_payload(world, http):
-    created= (await save(http, ["dfd"])).json()[0]
+async def test_opening_a_snapshot_returns_the_whole_analysis_decrypted(world, http):
+    created= (await save(http)).json()
 
     response= await http.get(f"{base()}/{created['id']}")
 
     assert response.status_code== 200
     body= response.json()
-    assert body["id"]== created["id"] and body["payload"]["nodes"][2]["name"]== "Postgres"
+    assert body["id"]== created["id"]
+    assert body["payload"]["dfd"]["nodes"][2]["name"]== "Postgres" and body["payload"]["dfd"]["meta"]["fallback"]== "application"
+    assert body["payload"]["git"]["total_commits"]== 120
     assert response.headers["Cache-Control"]== "no-store"
 
 
@@ -261,8 +282,8 @@ async def test_opening_an_unknown_snapshot_is_a_404(world, http):
     assert (await http.get(f"{base()}/{uuid.uuid4()}")).status_code== 404
 
 
-async def test_a_record_that_cannot_be_decrypted_is_a_generic_500(world, http):
-    created= (await save(http, ["dfd"])).json()[0]
+async def test_an_entry_that_cannot_be_decrypted_is_a_generic_500(world, http):
+    created= (await save(http)).json()
     world.store._records[created["id"]].crypto["ciphertext"]= b"\x00" * 40
 
     response= await http.get(f"{base()}/{created['id']}")
@@ -275,7 +296,7 @@ async def test_a_record_that_cannot_be_decrypted_is_a_generic_500(world, http):
 
 
 async def test_deleting_removes_the_snapshot(world, http):
-    created= (await save(http, ["dfd"])).json()[0]
+    created= (await save(http)).json()
 
     assert (await http.delete(f"{base()}/{created['id']}")).status_code== 204
     assert (await http.get(f"{base()}/{created['id']}")).status_code== 404
@@ -286,12 +307,11 @@ async def test_deleting_removes_the_snapshot(world, http):
 
 
 async def test_creating_reading_and_deleting_are_audited_without_any_content(world, http):
-    created= (await save(http, ["dfd"])).json()[0]
+    created= (await save(http)).json()
     await http.get(f"{base()}/{created['id']}")
     await http.delete(f"{base()}/{created['id']}")
 
-    actions= [action for action, _ in world.audited]
-    assert actions== ["history.created", "history.read", "history.deleted"]
+    assert [action for action, _ in world.audited]== ["history.created", "history.read", "history.deleted"]
     assert all(kwargs["user_id"]== ANA.id for _, kwargs in world.audited)
     assert all("Postgres" not in str(kwargs) and "nodes" not in str(kwargs) for _, kwargs in world.audited)
     assert world.audited[1][1]["details"]== {"repository_id": str(ANA_REPO.id), "snapshot_id": created["id"]}

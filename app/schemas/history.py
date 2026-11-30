@@ -1,21 +1,13 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from app.services.history.kinds import KINDS
+from pydantic import BaseModel, ConfigDict
 
 
-class CreateSnapshotsIn(BaseModel):
-    """O que se pede é só *que* análises guardar. O conteúdo nunca vem do cliente: é o servidor que o produz."""
+class RecordSnapshotIn(BaseModel):
+    """O diagrama completo que o navegador acabou de construir (configuração e código juntos). É opcional: se não se conseguiu fazer, guardam-se
+    só as estatísticas do Git. Estas vêm sempre do servidor (nunca do cliente); o resto do corpo é ignorado."""
 
-    kinds: list[str]= Field(min_length=1, max_length=len(KINDS))
-
-    @field_validator("kinds")
-    @classmethod
-    def known_and_unique(cls, kinds: list[str]) -> list[str]:
-        if any(kind not in KINDS for kind in kinds) or len(set(kinds)) != len(kinds):
-            raise ValueError(f"Tipos de análise válidos (sem repetir): {', '.join(KINDS)}")
-        return kinds
+    dfd: dict | None= None
 
 
 class SnapshotOut(BaseModel):

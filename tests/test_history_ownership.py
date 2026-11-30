@@ -6,7 +6,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.models import Repository, User
 from app.routers import history as history_router
-from app.routers.history import owned_repository, produce_dfd, produce_git
+from app.routers.history import owned_repository, produce_git
 
 pytestmark= pytest.mark.anyio
 
@@ -58,21 +58,6 @@ async def test_with_a_real_database_only_the_owner_can_reach_a_repository(sessio
     with pytest.raises(HTTPException) as error:
         await owned_repository(repository.id, bia, session)
     assert error.value.status_code== 404
-
-
-async def test_the_dfd_producer_runs_the_same_analysis_as_get_dfd(monkeypatch):
-    seen= {}
-
-    async def fake_get_dfd(**kwargs):
-        seen.update(kwargs)
-        return {"nodes": []}
-
-    monkeypatch.setattr(history_router.dfd_router, "get_dfd", fake_get_dfd)
-    user, session, request= User(id=uuid.uuid4()), object(), object()
-    repository= Repository(id=uuid.uuid4(), url="https://github.com/octo/app")
-
-    assert await produce_dfd(request, user, session, repository)== {"nodes": []}
-    assert seen== {"request": request, "url": "https://github.com/octo/app", "group_by": "directory", "user": user, "session": session}
 
 
 async def test_the_git_producer_runs_the_same_analysis_as_get_activity(monkeypatch):

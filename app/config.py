@@ -49,7 +49,8 @@ class Settings(BaseSettings):
     history_master_keys: SecretStr | None= None
     history_active_key_id: str | None= None  # a chave (de history_master_keys) que cifra os registos novos
     history_retention_days: int= 365         # passado este tempo o MongoDB apaga o registo sozinho
-    history_max_per_repo: int= 50            # registos guardados por utilizador e repositório
+    history_max_per_repo: int= 50            # registos guardados por utilizador e repositório (cheio, o mais antigo sai para dar lugar ao novo)
+    history_min_interval_minutes: int= 60    # o mesmo commit não volta a ser guardado antes de passar este tempo (0 desliga)
     history_max_payload_bytes: int= 12 * 1024 * 1024  # tamanho máximo de uma análise (BSON, antes de comprimir)
     history_rate_limit: int= 10              # registos novos por cliente e por janela (0 desliga)
     history_rate_window_seconds: int= 60

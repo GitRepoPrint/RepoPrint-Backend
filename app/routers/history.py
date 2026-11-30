@@ -2,6 +2,8 @@ import uuid
 from contextlib import contextmanager
 from functools import lru_cache
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pymongo import AsyncMongoClient
 from pymongo.errors import PyMongoError
@@ -11,16 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db.session import get_session
 from app.models import Repository, User
-from app.routers import dfd as dfd_router
 from app.routers import github as github_router
-from app.schemas.history import CreateSnapshotsIn, SnapshotDetailOut, SnapshotOut
+from app.schemas.history import RecordSnapshotIn, SnapshotDetailOut, SnapshotOut
 from app.services import audit
 from app.services.auth import get_current_user
 from app.services.guard import RateLimiter
 from app.services.history.codec import PayloadTooLarge
 from app.services.history.crypto import HistoryCryptoError, HistoryNotConfigured, Keyring
-from app.services.history.kinds import KINDS
-from app.services.history.service import HistoryService, LimitReached
+from app.services.history.kinds import InvalidPart, WrongRepository
+from app.services.history.service import HistoryService
 from app.services.history.store import COLLECTION, MongoSnapshotStore
 
 router= APIRouter(prefix="/repositories/{repository_id}/history", tags=["history"])
@@ -31,20 +32,14 @@ NOT_FOUND= "Registo não encontrado"
 UNREADABLE= "O registo não pôde ser lido"
 
 
-# --- de onde vêm as análises ---------------------------------------------------------------------------------------------
-# São as mesmas funções que respondem a GET /dfd e GET /github/activity: o limite por cliente, a cache e o acesso a repositórios
-# privados valem aqui também. Quem pede só diz que tipos quer guardar.
-
-
-async def produce_dfd(request: Request, user: User, session: AsyncSession, repository: Repository) -> dict:
-    return await dfd_router.get_dfd(request=request, url=repository.url, group_by="directory", user=user, session=session)
+# --- de onde vêm as análises --------------------------------------------------------------------------------------------
+# As estatísticas do Git produz-as o servidor, com a mesma função que responde a GET /github/activity (a cache, o acesso a
+# repositórios privados e a auditoria valem aqui também). O diagrama é que não: constrói-se no navegador (a configuração e o código
+# juntam-se lá) e chega no corpo do pedido, onde é validado (ver app/services/history/kinds.py).
 
 
 async def produce_git(request: Request, user: User, session: AsyncSession, repository: Repository) -> dict:
     return await github_router.get_activity(url=repository.url, user=user, session=session)
-
-
-PRODUCERS= {"dfd": produce_dfd, "git": produce_git}
 
 
 # --- dependências --------------------------------------------------------------------------------------------------------
@@ -90,6 +85,7 @@ async def get_history_service() -> HistoryService:
     return HistoryService(
         store, keyring, retention_days=settings.history_retention_days,
         max_per_repo=settings.history_max_per_repo, max_payload_bytes=settings.history_max_payload_bytes,
+        min_interval=timedelta(minutes=settings.history_min_interval_minutes),
     )
 
 
@@ -115,9 +111,9 @@ def _ids(user: User, repository: Repository) -> tuple[str, str]:
 # --- endpoints -----------------------------------------------------------------------------------------------------------
 
 
-@router.post("/snapshots", response_model=list[SnapshotOut], status_code=201)
-async def create_snapshots(
-    body: CreateSnapshotsIn,
+@router.post("/snapshots", response_model=SnapshotOut, status_code=201)
+async def record_snapshot(
+    body: RecordSnapshotIn,
     request: Request,
     response: Response,
     repository: Repository= Depends(owned_repository),
@@ -125,44 +121,40 @@ async def create_snapshots(
     service: HistoryService= Depends(get_history_service),
     session: AsyncSession= Depends(get_session),
 ):
+    """Guarda a análise que o utilizador acabou de ver. Se já há uma recente do mesmo commit com tudo isto, devolve-a (200) em vez de repetir."""
     wait= _limiter(request).check(str(user.id))
     if wait > 0:
         raise HTTPException(429, "Demasiados pedidos: tente mais tarde", headers={"Retry-After": str(int(wait) + 1)})
     user_id, repository_id= _ids(user, repository)
-    with mongo_errors():
-        has_room= await service.has_room(user_id, repository_id, len(body.kinds))
-    if not has_room:
-        raise HTTPException(409, "Limite de registos atingido: apague algum antes de guardar outro")
-    # Primeiro produzem-se todas as análises; só se guarda se todas correram bem
-    payloads= {kind: await PRODUCERS[kind](request, user, session, repository) for kind in body.kinds}
+    payloads= {"git": await produce_git(request, user, session, repository)}
+    if body.dfd is not None:
+        payloads["dfd"]= body.dfd
     try:
         with mongo_errors():
-            created= await service.create(user_id, repository_id, payloads)
+            record, created= await service.record(user_id, repository_id, repository.name, payloads)
+    except (InvalidPart, WrongRepository):
+        # sem pormenores: o que se recusa pode ter vindo de qualquer lado
+        raise HTTPException(422, "A análise não pôde ser guardada: não tem a forma esperada ou é de outro repositório")
     except PayloadTooLarge:
         raise HTTPException(413, "A análise é demasiado grande para guardar")
-    except LimitReached:
-        raise HTTPException(409, "Limite de registos atingido: apague algum antes de guardar outro")
-    audit.record(
-        session, "history.created", user_id=user.id,
-        details={"repository_id": repository_id, "kinds": body.kinds, "snapshot_ids": [record.id for record in created]},
-    )
-    await session.commit()
+    if created:
+        audit.record(session, "history.created", user_id=user.id, details={"repository_id": repository_id, "snapshot_id": record.id, "parts": record.summary["parts"]})
+        await session.commit()
+    else:
+        response.status_code= 200
     response.headers["Cache-Control"]= "no-store"
-    return created
+    return record
 
 
 @router.get("/snapshots", response_model=list[SnapshotOut])
 async def list_snapshots(
     response: Response,
-    kind: str | None= Query(None),
     repository: Repository= Depends(owned_repository),
     user: User= Depends(get_current_user),
     service: HistoryService= Depends(get_history_service),
 ):
-    if kind is not None and kind not in KINDS:
-        raise HTTPException(422, f"Tipos de análise válidos: {', '.join(KINDS)}")
     with mongo_errors():
-        records= await service.list(*_ids(user, repository), kind)
+        records= await service.list(*_ids(user, repository))
     response.headers["Cache-Control"]= "no-store"
     return records
 
