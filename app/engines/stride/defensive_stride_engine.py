@@ -17,6 +17,22 @@ from typing import Any
 class StrideEngine:
     """Evaluation engine for STRIDE threats against DFD representations."""
 
+    # OWASP Risk Rating matrix: (base_impact_severity, exposure_level) -> final_severity
+    _RISK_MATRIX: dict[tuple[str, str], str] = {
+        ("Critical", "High"): "Critical",
+        ("Critical", "Medium"): "Critical",
+        ("Critical", "Low"): "High",
+        ("High", "High"): "High",
+        ("High", "Medium"): "High",
+        ("High", "Low"): "Medium",
+        ("Medium", "High"): "High",
+        ("Medium", "Medium"): "Medium",
+        ("Medium", "Low"): "Low",
+        ("Low", "High"): "Medium",
+        ("Low", "Medium"): "Low",
+        ("Low", "Low"): "Low",
+    }
+
     def __init__(
         self,
         catalog_path: str | Path | None = None,
@@ -61,7 +77,7 @@ class StrideEngine:
                     continue
 
                 if self._matches_conditions(rule.get("conditions", {}), elem_props):
-                    findings.append(self._create_finding(rule, elem, is_flow=False))
+                    findings.append(self._create_finding(rule, elem, is_flow=False, context=context))
 
         # 2. Evaluate flow rules (data_flow)
         for flow in data_flows:
@@ -82,7 +98,7 @@ class StrideEngine:
                     continue
 
                 if self._matches_conditions(rule.get("conditions", {}), flow_props):
-                    findings.append(self._create_finding(rule, flow, is_flow=True))
+                    findings.append(self._create_finding(rule, flow, is_flow=True, context=context))
 
         # 3. Build metrics and STRIDE matrix
         summary_by_category = {cat: 0 for cat in self.categories.keys()}
@@ -535,16 +551,101 @@ class StrideEngine:
 
         return True
 
-    def _create_finding(self, rule: dict[str, Any], component: dict[str, Any], is_flow: bool) -> dict[str, Any]:
-        """Format an identified threat finding with triage type and confidence score."""
+    def _assess_exposure(
+        self, component: dict[str, Any], is_flow: bool, context: dict[str, Any]
+    ) -> tuple[str, str]:
+        """Assess exposure/likelihood level from DFD topology and component indicators."""
+        elem_by_id = context.get("elem_by_id", {})
+        has_flows = any(context.get("inbound", {}).values()) or any(context.get("outbound", {}).values())
+
+        def _is_external_entity(node_id: Any) -> bool:
+            nid = str(node_id or "")
+            if nid.startswith("external_entity"):
+                return True
+            elem = elem_by_id.get(nid)
+            return isinstance(elem, dict) and elem.get("type") == "external_entity"
+
+        def _flow_touches_perimeter(flow: dict[str, Any]) -> bool:
+            flow_props = self._extract_properties(flow)
+            return (
+                flow_props.get("crosses_trust_boundary") is True
+                or _is_external_entity(flow.get("source"))
+                or _is_external_entity(flow.get("target"))
+            )
+
+        if is_flow:
+            if _flow_touches_perimeter(component):
+                return ("High", "Data flow crosses trust boundary or connects to an external entity")
+            if has_flows:
+                flow_props = self._extract_properties(component)
+                if flow_props.get("is_network") is True or flow_props.get("protocol"):
+                    return ("Medium", "Internal network data flow without direct external boundary crossing")
+                return ("Low", "Internal non-perimeter data flow without external entity exposure")
+            return ("Medium", "Default exposure (no surrounding graph context)")
+
+        elem_type = component.get("type")
+        elem_id = str(component.get("id") or "")
+
+        if elem_type == "external_entity" or elem_id.startswith("external_entity"):
+            return ("High", "External entity sits on the untrusted perimeter")
+
+        inbound = context.get("inbound", {}).get(elem_id, [])
+        outbound = context.get("outbound", {}).get(elem_id, [])
+        if any(_flow_touches_perimeter(flow) for flow in (*inbound, *outbound)):
+            return ("High", "Component directly exchanges data across a trust boundary or with an external entity")
+
+        elem_props = self._extract_properties(component)
+        if any(
+            elem_props.get(key)
+            for key in ("is_public", "exposes_api", "handles_http", "routes")
+        ):
+            return ("High", "Component exposes public/HTTP entrypoints")
+
+        if has_flows:
+            return ("Low", "Internal component with no direct external entity or trust boundary exposure")
+
+        return ("Medium", "Isolated component without flow topology (baseline exposure)")
+
+    def _calculate_contextual_risk(
+        self,
+        rule: dict[str, Any],
+        component: dict[str, Any],
+        is_flow: bool,
+        context: dict[str, Any],
+    ) -> tuple[str, str, str, str]:
+        """Calculate contextual risk severity using the OWASP Risk Rating matrix."""
+        base_severity = rule.get("severity", "Medium")
+        exposure_level, reason = self._assess_exposure(component, is_flow, context)
+        final_severity = self._RISK_MATRIX.get((base_severity, exposure_level), base_severity)
+        refs = rule.get("references", [])
+        ref_label = ", ".join(refs[:2]) if refs else rule["id"]
+        risk_rationale = (
+            f"Base: {base_severity} ({ref_label}) | Exposure: {exposure_level} ({reason}) -> {final_severity}"
+        )
+        return final_severity, base_severity, exposure_level, risk_rationale
+
+    def _create_finding(
+        self,
+        rule: dict[str, Any],
+        component: dict[str, Any],
+        is_flow: bool,
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Format an identified threat finding with triage type, confidence score, and contextual risk."""
         finding_type = rule.get("finding_type", "vulnerability")
         confidence = rule.get("default_confidence", "High")
+        final_severity, base_severity, exposure_level, risk_rationale = self._calculate_contextual_risk(
+            rule, component, is_flow, context if context is not None else {}
+        )
 
         finding: dict[str, Any] = {
             "threat_id": rule["id"],
             "category": rule["category"],
             "stride_letter": rule.get("stride_letter", ""),
-            "severity": rule["severity"],
+            "severity": final_severity,
+            "base_severity": base_severity,
+            "exposure_level": exposure_level,
+            "risk_rationale": risk_rationale,
             "target_type": rule["applies_to"],
             "finding_type": finding_type,
             "confidence": confidence,

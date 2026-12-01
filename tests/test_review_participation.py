@@ -69,7 +69,8 @@ async def test_unlinked_authors_have_no_participation(install):
     assert data["contributors"][0]["review_participation"] is None
 
 
-async def test_without_a_token_graphql_is_not_called_and_the_data_is_not_available(install):
+async def test_without_a_token_graphql_is_not_called_and_the_data_is_not_available(install, monkeypatch):
+    monkeypatch.setattr("app.services.github.settings.github_token", "")
     fake= install(FakeGitHub(sample=[recent("ana")], reviews=[{"author": "caio", "reviewers": ["ana"]}]))
 
     data= await fetch_activity("o", "r")

@@ -14,6 +14,7 @@ StrideCategory = Literal[
 TargetType = Literal["process", "data_store", "data_flow", "external_entity"]
 FindingType = Literal["vulnerability", "architectural_hardening"]
 ConfidenceLevel = Literal["High", "Medium", "Low"]
+ExposureLevel = Literal["High", "Medium", "Low"]
 
 
 class StrideFinding(BaseModel):
@@ -21,6 +22,9 @@ class StrideFinding(BaseModel):
     category: StrideCategory | str
     stride_letter: str = ""
     severity: StrideSeverity | str
+    base_severity: StrideSeverity | str | None = None
+    exposure_level: ExposureLevel | str = "Medium"
+    risk_rationale: str = ""
     target_type: TargetType | str
     finding_type: FindingType | str = "vulnerability"
     confidence: ConfidenceLevel | str = "High"

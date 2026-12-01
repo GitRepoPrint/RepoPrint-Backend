@@ -52,6 +52,8 @@ def sample_dfd():
 
 
 def test_post_stride_analyze_endpoint(client, sample_dfd):
+    from app.schemas.stride import StrideReport
+
     response = client.post("/stride/analyze", json=sample_dfd)
     assert response.status_code == 200
     data = response.json()
@@ -62,6 +64,17 @@ def test_post_stride_analyze_endpoint(client, sample_dfd):
     assert "actionable_vulnerabilities" in data
     assert "architectural_recommendations" in data
     assert "stride_matrix" in data
+
+    report = StrideReport(**data)
+    assert len(data["findings"]) == report.total_findings
+    for finding in data["findings"]:
+        assert finding["base_severity"] in {"Critical", "High", "Medium", "Low"}
+        assert finding["exposure_level"] in {"High", "Medium", "Low"}
+        assert isinstance(finding["risk_rationale"], str)
+        assert finding["risk_rationale"] != ""
+        assert f"Base: {finding['base_severity']}" in finding["risk_rationale"]
+        assert f"Exposure: {finding['exposure_level']}" in finding["risk_rationale"]
+        assert f"-> {finding['severity']}" in finding["risk_rationale"]
 
 
 def test_post_stride_analyze_with_nodes_edges(client):
