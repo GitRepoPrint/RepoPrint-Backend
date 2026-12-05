@@ -285,6 +285,25 @@ async def test_listing_ignores_entries_from_the_earlier_format():
     assert await service.list("user-1", "repo-1")== []
 
 
+async def test_listing_and_opening_ignore_entries_saved_with_an_earlier_payload_format():
+    service, store= make()
+    snapshot, _ = await record(service)
+    store._records[snapshot.id].schema_version= 0
+
+    assert await service.list("user-1", "repo-1")== []
+    assert await service.open("user-1", "repo-1", snapshot.id) is None
+
+
+async def test_an_entry_in_an_earlier_format_does_not_stop_a_new_one_being_recorded():
+    service, store= make()
+    old, _ = await record(service)
+    store._records[old.id].schema_version= 0
+
+    _, created= await record(service)
+
+    assert created is True
+
+
 async def test_an_entry_about_another_repository_is_refused():
     service, store= make()
 

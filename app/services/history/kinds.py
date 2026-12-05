@@ -19,7 +19,8 @@ from app.schemas.activity import ActivityMetrics
 from app.schemas.dfd import Confidence, Kind, Source
 
 KIND= "analysis"
-SCHEMA_VERSION= 1
+# 2: o diagrama guarda-se como {overview, detail, partial}. A versão 1 guardava um só grafo já junto e já não se mostra
+SCHEMA_VERSION= 2
 
 
 class InvalidPart(Exception):

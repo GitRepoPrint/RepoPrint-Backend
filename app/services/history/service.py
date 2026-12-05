@@ -45,7 +45,7 @@ class HistoryService:
         """O registo recente do mesmo commit que já tem tudo o que se quer guardar (então não se guarda outra vez)."""
         if not commit_sha or self._min_interval <= timedelta(0):
             return None
-        for record in await self._store.list(user_id, repository_id, KIND):
+        for record in await self.list(user_id, repository_id):
             if now - record.created_at >= self._min_interval:
                 break  # vêm do mais recente para o mais antigo
             if record.commit_sha== commit_sha and parts <= set(record.summary.get("parts", [])):
@@ -89,11 +89,12 @@ class HistoryService:
         return replace(record, crypto=None), True
 
     async def list(self, user_id: str, repository_id: str) -> list[SnapshotRecord]:
-        return await self._store.list(user_id, repository_id, KIND)
+        # Só o formato de agora: os de antes (outro tipo ou outra versão do conteúdo) não se sabem mostrar
+        return [record for record in await self._store.list(user_id, repository_id, KIND) if record.schema_version== SCHEMA_VERSION]
 
     async def open(self, user_id: str, repository_id: str, snapshot_id: str) -> Opened | None:
         record= await self._store.get(user_id, repository_id, snapshot_id)
-        if record is None:
+        if record is None or record.kind != KIND or record.schema_version != SCHEMA_VERSION:
             return None
         packed= self._keyring.open(record.crypto, aad_for(record.id, record.user_id, record.kind, record.schema_version))
         return Opened(replace(record, crypto=None), codec.decode(packed, self._max_payload_bytes))

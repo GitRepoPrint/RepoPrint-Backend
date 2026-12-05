@@ -93,7 +93,7 @@ already cached is a single `result` line. If the client disconnects the work sto
 There is still no authentication: every client is anonymous. When the platform's login exists, `/dfd` should require it.
 ## Analysis history
 
-Opening a repository's dashboard records that analysis, so it can be looked at later. An entry is a whole analysis: the data flow diagram and the Git statistics together. `POST .../snapshots` takes only the diagram, which the browser builds (configuration and code are merged there, so the server cannot rebuild it): it is validated strictly (shape, unique ids, connections between existing components, size) and must be about the repository it is recorded under. The Git statistics always come from the server, through the same code as `GET /github/activity`, and anything the client sends for them is ignored.
+Opening a repository's dashboard records that analysis, so it can be looked at later. An entry is a whole analysis: the data flow diagram and the Git statistics together. `POST .../snapshots` takes only the diagram, as `{"dfd": {"overview", "detail", "partial"}}`: the overview the browser infers from the configuration, the code graph when there was one, and whether the reading was incomplete. The server cannot rebuild it, so both graphs are validated strictly (shape, unique ids, connections between existing components, size) and must be about the repository it is recorded under. They are stored as the page uses them, so a saved analysis is shown by the same pages as a live one. The Git statistics always come from the server, through the same code as `GET /github/activity`, and anything the client sends for them is ignored.
 
 **Not repeated, never full.** The same commit is not recorded again within `HISTORY_MIN_INTERVAL_MINUTES` when the earlier entry already has every part (the answer is then 200 with that entry). When a repository reaches `HISTORY_MAX_PER_REPO` entries the oldest one makes room, so the automatic save keeps working.
 
@@ -101,7 +101,7 @@ Opening a repository's dashboard records that analysis, so it can be looked at l
 
 | Plain text | Encrypted |
 |---|---|
-| id, owner, repository, kind (`analysis`), dates, commit, branch, and a `summary` with the parts present and counts for each (nodes, edges, commits, contributors...) | the full analysis `{dfd, git}`: BSON, compressed with zlib, sealed with AES-256-GCM |
+| id, owner, repository, kind (`analysis`), dates, commit, branch, and a `summary` with the parts present and counts for each (nodes, edges, commits, contributors...) | the full analysis `{dfd: {overview, detail, partial}, git}`: BSON, compressed with zlib, sealed with AES-256-GCM |
 
 Listing only reads the plain part, so it never decrypts anything. An entry is decrypted only when its owner opens it, and that read is audited (identifiers only, never content).
 
