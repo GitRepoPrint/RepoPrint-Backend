@@ -4,9 +4,10 @@ Cada parte diz como se valida e arruma (`normalize`), que resumo em claro fica a
 a lista não ter de decifrar nada) e de que repositório, commit e ramo vem. Para guardar mais uma parte basta acrescentar uma entrada a
 PARTS: o armazenamento, a cifra e os endpoints não mudam.
 
-O diagrama chega do navegador (é lá que a configuração e o código se juntam num só grafo; o servidor não o consegue refazer), por isso
-valida-se com rigor: a forma, ids únicos, ligações entre nós que existem. O que o esquema não conhece (campos que só a interface usa)
-guarda-se tal como veio, para a vista guardada ser igual à que se viu.
+O diagrama chega do navegador (o overview infere-se lá, da configuração; o servidor não o consegue refazer), por isso valida-se com rigor:
+a forma, ids únicos, ligações entre nós que existem. Guarda-se exatamente o que a página do repositório usa para se desenhar: o overview,
+o grafo do código (se houve) e se a leitura ficou incompleta. A página guardada passa assim pelo mesmo código da página de todos os dias
+e fica igual. O que o esquema não conhece (campos que só a interface usa) guarda-se tal como veio.
 """
 
 from dataclasses import dataclass
@@ -90,29 +91,53 @@ class PartSpec:
     branch: Callable[[dict], str | None]
 
 
-def _normalize_dfd(payload: dict) -> dict:
+def _graph(value) -> dict:
     try:
-        return StoredDfd.model_validate(payload).model_dump(mode="json", exclude_unset=True)
+        return StoredDfd.model_validate(value).model_dump(mode="json", exclude_unset=True)
     except (ValidationError, TypeError, ValueError):
         raise InvalidPart("O diagrama não tem a forma certa") from None
 
 
-def _summarize_dfd(graph: dict) -> dict:
-    by_kind= {"process": 0, "data_store": 0, "external_entity": 0}
-    for node in graph["nodes"]:
-        by_kind[node["kind"]]+= 1
-    stats= graph["meta"].get("stats")
+def _normalize_dfd(payload: dict) -> dict:
+    """`{overview, detail, partial}`: a configuração, o código por cima (opcional) e se a leitura ficou incompleta."""
+    if not isinstance(payload, dict):
+        raise InvalidPart("O diagrama não tem a forma certa")
+    overview= _graph(payload.get("overview"))
+    detail= payload.get("detail")
+    detail= None if detail is None else _graph(detail)
+    partial= payload.get("partial", False)
+    if not isinstance(partial, bool):
+        raise InvalidPart("O diagrama não tem a forma certa")
+    if detail is not None and _repository_of(detail).lower() != _repository_of(overview).lower():
+        raise InvalidPart("O overview e o código são de repositórios diferentes")
+    return {"overview": overview, "detail": detail, "partial": partial}
+
+
+def _repository_of(graph: dict) -> str:
+    return f"{graph['repository']['owner']}/{graph['repository']['repo']}"
+
+
+def _summarize_dfd(dfd: dict) -> dict:
+    graphs= [graph for graph in (dfd["overview"], dfd["detail"]) if graph]
+    kinds: dict[str, str]= {}
+    edges: set[str]= set()
+    for graph in graphs:
+        for node in graph["nodes"]:
+            kinds.setdefault(node["id"], node["kind"])
+        edges.update(edge["id"] for edge in graph["edges"])
+    detail= dfd["detail"] or {}
+    stats= (detail.get("meta") or {}).get("stats")
     stats= stats if isinstance(stats, dict) else {}
     languages= stats.get("languages") if isinstance(stats.get("languages"), dict) else {}
     ordered= sorted(((str(name), files) for name, files in languages.items() if isinstance(files, int)), key=lambda item: (-item[1], item[0]))
-    flows= (graph.get("extra") or {}).get("flows")
+    flows= (detail.get("extra") or {}).get("flows")
     return {
-        "nodes": len(graph["nodes"]),
-        "edges": len(graph["edges"]),
+        "nodes": len(kinds),
+        "edges": len(edges),
         "flows": len(flows) if isinstance(flows, list) else 0,
-        "processes": by_kind["process"],
-        "data_stores": by_kind["data_store"],
-        "external_entities": by_kind["external_entity"],
+        "processes": sum(1 for kind in kinds.values() if kind== "process"),
+        "data_stores": sum(1 for kind in kinds.values() if kind== "data_store"),
+        "external_entities": sum(1 for kind in kinds.values() if kind== "external_entity"),
         "files_parsed": stats.get("files_parsed") if isinstance(stats.get("files_parsed"), int) else 0,
         "routes": stats.get("routes") if isinstance(stats.get("routes"), int) else 0,
         "sampled": stats.get("sampled") is True,
@@ -146,8 +171,8 @@ def _summarize_git(activity: dict) -> dict:
 PARTS: dict[str, PartSpec]= {
     "dfd": PartSpec(
         name="dfd", normalize=_normalize_dfd, summarize=_summarize_dfd,
-        repository=lambda graph: f"{graph['repository']['owner']}/{graph['repository']['repo']}",
-        commit_sha=lambda graph: graph["repository"].get("ref"), branch=lambda graph: None,
+        repository=lambda dfd: _repository_of(dfd["overview"]),
+        commit_sha=lambda dfd: dfd["overview"]["repository"].get("ref"), branch=lambda dfd: None,
     ),
     "git": PartSpec(
         name="git", normalize=_normalize_git, summarize=_summarize_git,

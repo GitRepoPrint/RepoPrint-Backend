@@ -19,21 +19,25 @@ def evidence():
     return {"source": "code", "confidence": "high", "evidence": [{"file": "app/main.py"}]}
 
 
+def node(id, kind, name, **extra):
+    return {"id": id, "kind": kind, "name": name, "provenance": evidence(), "tags": [], "extra": {}, **extra}
+
+
 def graph(**changes):
-    """O que o navegador envia: o diagrama completo (configuração e código juntos), como JSON."""
+    """O que o backend de análise de código devolve (o "detalhe"): componentes e ligações lidos do código, com estatísticas."""
     value= {
         "schema_version": "1", "repository": {"owner": "o", "repo": "r", "ref": None}, "level": "detail",
         "nodes": [
-            {"id": "process:app", "kind": "process", "name": "app", "path": "app", "provenance": evidence(), "tags": [], "extra": {"files": 3}},
-            {"id": "process:web", "kind": "process", "name": "web", "provenance": evidence(), "tags": [], "extra": {}},
-            {"id": "data_store:postgres", "kind": "data_store", "name": "Postgres", "provenance": evidence(), "tags": [], "extra": {}},
-            {"id": "external_entity:github", "kind": "external_entity", "name": "GitHub", "provenance": evidence(), "tags": [], "extra": {}},
+            node("process:app", "process", "app", path="app", extra={"files": 3}),
+            node("process:web", "process", "web"),
+            node("data_store:postgres", "data_store", "Postgres"),
+            node("external_entity:github", "external_entity", "GitHub"),
         ],
         "edges": [
             {"id": "a", "source": "process:app", "target": "data_store:postgres", "label": "SQL", "provenance": evidence(), "operations": [], "extra": {}},
             {"id": "b", "source": "process:app", "target": "external_entity:github", "label": "HTTPS", "provenance": evidence(), "operations": [], "extra": {}},
         ],
-        "meta": {"producer": "combined", "generated_at": STAMP, "fallback": "application", "inputs": ["docker-compose.yml"],
+        "meta": {"producer": "backend-detail", "generated_at": STAMP,
                  "stats": {"files_parsed": 12, "files_with_syntax_errors": 0, "routes": 3, "flows": 1,
                            "languages": {"python": 10, "typescript": 2}, "unsupported_languages": {}, "sampled": True}},
         "extra": {"flows": [{"id": "f1"}]},
@@ -41,10 +45,26 @@ def graph(**changes):
     return {**value, **changes}
 
 
+def overview(**changes):
+    """O que o navegador infere da configuração (o "overview"): menos componentes, e campos que só a interface conhece."""
+    value= {
+        "schema_version": "1", "repository": {"owner": "o", "repo": "r", "ref": None}, "level": "overview",
+        "nodes": [node("process:app", "process", "app", path="app"), node("data_store:postgres", "data_store", "Postgres", technology="postgresql")],
+        "edges": [{"id": "a", "source": "process:app", "target": "data_store:postgres", "label": "SQL", "provenance": evidence()}],
+        "meta": {"producer": "browser-overview", "generated_at": STAMP, "inputs": ["docker-compose.yml", "Dockerfile"], "fallback": "application"},
+    }
+    return {**value, **changes}
+
+
+def dfd(**changes):
+    """A parte do diagrama de uma análise: tal como a página o usa (o overview, o código por cima e se a leitura ficou incompleta)."""
+    return {"overview": overview(), "detail": graph(), "partial": False, **changes}
+
+
 def big_graph(count= 300):
     """Muitos componentes diferentes (com o mesmo id repetido o diagrama não seria válido)."""
     nodes= [{"id": f"process:p{number}", "kind": "process", "name": f"p{number}", "provenance": evidence(), "tags": [], "extra": {}} for number in range(count)]
-    return graph(nodes=nodes, edges=[])
+    return dfd(detail=graph(nodes=nodes, edges=[]))
 
 
 def activity(**changes):
@@ -80,11 +100,11 @@ def make(store=None, *, keyring=None, clock=None, **limits):
     return service, store
 
 
-async def record(service, *, dfd=True, git=True, user="user-1", repository="repo-1", name="o/r"):
+async def record(service, *, with_dfd=True, with_git=True, user="user-1", repository="repo-1", name="o/r"):
     parts= {}
-    if dfd:
-        parts["dfd"]= graph()
-    if git:
+    if with_dfd:
+        parts["dfd"]= dfd()
+    if with_git:
         parts["git"]= activity()
     return await service.record(user, repository, name, parts)
 
@@ -96,27 +116,34 @@ def test_the_parts_available_today_are_the_diagram_and_the_git_statistics():
     assert list(PARTS)== ["dfd", "git"]
 
 
-def test_the_dfd_is_kept_exactly_as_the_browser_built_it_including_what_the_backend_does_not_know():
-    normalized= PARTS["dfd"].normalize(graph())
+def test_the_dfd_keeps_the_overview_and_the_code_detail_exactly_as_the_page_uses_them():
+    normalized= PARTS["dfd"].normalize(dfd())
 
-    assert normalized["meta"]["fallback"]== "application" and normalized["meta"]["inputs"]== ["docker-compose.yml"]
-    assert normalized["meta"]["producer"]== "combined"
-    assert normalized["nodes"][0]["extra"]== {"files": 3} and normalized["extra"]== {"flows": [{"id": "f1"}]}
+    assert set(normalized)== {"overview", "detail", "partial"} and normalized["partial"] is False
+    assert normalized["overview"]["meta"]["fallback"]== "application" and normalized["overview"]["meta"]["inputs"]== ["docker-compose.yml", "Dockerfile"]
+    assert normalized["overview"]["nodes"][1]["technology"]== "postgresql"
+    assert normalized["detail"]["meta"]["stats"]["files_parsed"]== 12 and normalized["detail"]["extra"]== {"flows": [{"id": "f1"}]}
+    assert normalized["detail"]["nodes"][0]["extra"]== {"files": 3}
+
+
+def test_the_code_detail_is_optional_and_so_is_the_partial_flag():
+    normalized= PARTS["dfd"].normalize({"overview": overview()})
+
+    assert normalized["detail"] is None and normalized["partial"] is False
+    assert PARTS["dfd"].normalize(dfd(detail=None, partial=True))["partial"] is True
 
 
 def test_the_dfd_summary_has_counts_and_no_names():
-    summary= PARTS["dfd"].summarize(PARTS["dfd"].normalize(graph()))
+    summary= PARTS["dfd"].summarize(PARTS["dfd"].normalize(dfd()))
 
     assert summary== {"nodes": 4, "edges": 2, "flows": 1, "processes": 2, "data_stores": 1, "external_entities": 1,
                       "files_parsed": 12, "routes": 3, "sampled": True, "languages": [{"name": "python", "files": 10}, {"name": "typescript", "files": 2}]}
 
 
-def test_a_dfd_without_code_statistics_still_has_a_summary():
-    value= graph(meta={"producer": "browser-overview", "generated_at": STAMP}, extra=None)
-    del value["extra"]
+def test_a_dfd_without_the_code_detail_still_has_a_summary_from_the_configuration():
+    summary= PARTS["dfd"].summarize(PARTS["dfd"].normalize(dfd(detail=None)))
 
-    summary= PARTS["dfd"].summarize(PARTS["dfd"].normalize(value))
-
+    assert summary["nodes"]== 2 and summary["edges"]== 1 and summary["processes"]== 1 and summary["data_stores"]== 1
     assert summary["files_parsed"]== 0 and summary["routes"]== 0 and summary["sampled"] is False and summary["languages"]== [] and summary["flows"]== 0
 
 
@@ -124,23 +151,42 @@ def test_a_dfd_without_code_statistics_still_has_a_summary():
     {"schema_version": "2"},
     {"level": "full"},
     {"nodes": "many"},
-    {"nodes": []*0 + [{"id": "x", "kind": "robot", "name": "x", "provenance": evidence()}]},
+    {"nodes": [{"id": "x", "kind": "robot", "name": "x", "provenance": evidence()}]},
     {"nodes": [{"id": "x", "kind": "process", "name": "x", "provenance": {"source": "code", "confidence": "high", "evidence": []}}]},
     {"edges": [{"id": "e", "source": "process:app", "target": "ghost", "label": "x", "provenance": evidence()}]},
     {"meta": {"producer": "hacker", "generated_at": STAMP}},
     {"meta": {}},
     {"repository": {"owner": "o"}},
 ])
-def test_a_dfd_with_the_wrong_shape_is_refused(broken):
+def test_a_graph_with_the_wrong_shape_is_refused_whichever_one_it_is(broken):
     with pytest.raises(InvalidPart):
-        PARTS["dfd"].normalize(graph(**broken))
+        PARTS["dfd"].normalize(dfd(overview=overview(**broken)))
+    with pytest.raises(InvalidPart):
+        PARTS["dfd"].normalize(dfd(detail=graph(**broken)))
+
+
+@pytest.mark.parametrize("payload", ["a diagram", None, [], {}, {"detail": graph()}, {"overview": "x"}, {"overview": None}])
+def test_a_dfd_without_a_valid_overview_is_refused(payload):
+    with pytest.raises(InvalidPart):
+        PARTS["dfd"].normalize(payload)
+
+
+@pytest.mark.parametrize("partial", ["yes", 1, None, []])
+def test_the_partial_flag_must_be_a_boolean(partial):
+    with pytest.raises(InvalidPart):
+        PARTS["dfd"].normalize(dfd(partial=partial))
 
 
 def test_two_components_with_the_same_id_are_refused():
-    nodes= graph()["nodes"]
+    nodes= overview()["nodes"]
 
     with pytest.raises(InvalidPart):
-        PARTS["dfd"].normalize(graph(nodes=[nodes[0], nodes[0]]))
+        PARTS["dfd"].normalize(dfd(overview=overview(nodes=[nodes[0], nodes[0]])))
+
+
+def test_the_code_detail_must_be_about_the_same_repository_as_the_overview():
+    with pytest.raises(InvalidPart):
+        PARTS["dfd"].normalize(dfd(detail=graph(repository={"owner": "o", "repo": "other", "ref": None})))
 
 
 def test_the_git_summary_has_the_headline_numbers():
@@ -159,7 +205,7 @@ def test_the_git_snapshot_leaves_out_the_cache_state():
 
 def test_each_part_says_which_repository_it_is_about():
     assert PARTS["git"].repository(PARTS["git"].normalize(activity()))== "o/r"
-    assert PARTS["dfd"].repository(PARTS["dfd"].normalize(graph()))== "o/r"
+    assert PARTS["dfd"].repository(PARTS["dfd"].normalize(dfd()))== "o/r"
 
 
 # --- o serviço ----------------------------------------------------------------------------------------------------------
@@ -182,7 +228,7 @@ async def test_recording_makes_one_entry_with_everything_encrypted_and_a_readabl
 async def test_the_entry_can_have_only_the_part_that_could_be_analyzed():
     service, _= make()
 
-    snapshot, _ = await record(service, dfd=False)
+    snapshot, _ = await record(service, with_dfd=False)
 
     assert snapshot.summary["parts"]== ["git"] and "dfd" not in snapshot.summary
 
@@ -208,7 +254,8 @@ async def test_opening_decrypts_everything_for_the_owner():
     opened= await service.open("user-1", "repo-1", snapshot.id)
 
     assert opened.payload["git"]["total_commits"]== 120 and opened.payload["git"]["fetched_at"]== NOW
-    assert opened.payload["dfd"]["nodes"][2]["name"]== "Postgres" and opened.payload["dfd"]["meta"]["fallback"]== "application"
+    assert opened.payload["dfd"]["detail"]["nodes"][2]["name"]== "Postgres" and opened.payload["dfd"]["overview"]["meta"]["fallback"]== "application"
+    assert opened.payload["dfd"]["partial"] is False
 
 
 async def test_other_users_cannot_open_an_entry():
@@ -242,9 +289,9 @@ async def test_an_entry_about_another_repository_is_refused():
     service, store= make()
 
     with pytest.raises(WrongRepository):
-        await service.record("user-1", "repo-1", "someone/else", {"dfd": graph(), "git": activity()})
+        await service.record("user-1", "repo-1", "someone/else", {"dfd": dfd(), "git": activity()})
     with pytest.raises(WrongRepository):
-        await service.record("user-1", "repo-1", "o/r", {"dfd": graph(repository={"owner": "x", "repo": "y"}), "git": activity()})
+        await service.record("user-1", "repo-1", "o/r", {"dfd": dfd(overview=overview(repository={"owner": "x", "repo": "y"}), detail=None), "git": activity()})
     assert await store.count("user-1", "repo-1")== 0
 
 
@@ -324,14 +371,14 @@ async def test_a_new_commit_is_recorded_straight_away():
     service, store= make()
     await record(service)
 
-    _, created= await service.record("user-1", "repo-1", "o/r", {"dfd": graph(), "git": activity(commit_sha="cafe")})
+    _, created= await service.record("user-1", "repo-1", "o/r", {"dfd": dfd(), "git": activity(commit_sha="cafe")})
 
     assert created is True and await store.count("user-1", "repo-1")== 2
 
 
 async def test_an_earlier_entry_that_lacks_a_part_does_not_block_a_fuller_one():
     service, store= make()
-    await record(service, dfd=False)
+    await record(service, with_dfd=False)
 
     _, created= await record(service)
 
@@ -342,7 +389,7 @@ async def test_a_fuller_entry_already_covers_a_smaller_one():
     service, _= make()
     first, _ = await record(service)
 
-    again, created= await record(service, dfd=False)
+    again, created= await record(service, with_dfd=False)
 
     assert created is False and again.id== first.id
 
@@ -406,4 +453,4 @@ async def test_after_rotating_the_key_new_entries_use_it_and_old_ones_still_open
 
     assert (await store.get("user-1", "repo-1", created.id)).crypto["key_id"]== "k1"
     assert (await store.get("user-1", "repo-1", fresh.id)).crypto["key_id"]== "k2"
-    assert (await rotated.open("user-1", "repo-1", created.id)).payload["dfd"]["nodes"]
+    assert (await rotated.open("user-1", "repo-1", created.id)).payload["dfd"]["detail"]["nodes"]
