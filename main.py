@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.services.guard import DfdGuard
-from app.routers import dfd, dfd_source, github, github_app, health, me, repositories
+from app.routers import dfd, dfd_source, github, github_app, health, history, me, repositories
 
 def create_app() -> FastAPI:
     app= FastAPI(title="RepoPrint Backend")
@@ -22,6 +22,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(me.router)
     app.include_router(repositories.router)
+    app.include_router(history.router)
     app.include_router(dfd.router)
     app.include_router(dfd_source.router)
 

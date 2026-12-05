@@ -2,17 +2,20 @@ import uuid
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pymongo.errors import PyMongoError
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
 from app.models import Repository, User
+from app.routers.history import UNAVAILABLE, optional_history_store
 from app.schemas.repository import RepositoryIn, RepositoryOut
 from app.services import audit, github_oauth
 from app.services.auth import get_current_user
 from app.services.github import GitHubError, fetch_repository, parse_repo_url
 from app.services.github_oauth import GitHubOAuthError
+from app.services.history.store import SnapshotStore
 
 router= APIRouter(prefix="/repositories", tags=["repositories"])
 
@@ -70,9 +73,21 @@ async def associate(body: RepositoryIn, user: User= Depends(get_current_user), s
 
 
 @router.delete("/{repository_id}", status_code=204)
-async def remove(repository_id: uuid.UUID, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
+async def remove(
+    repository_id: uuid.UUID,
+    user: User= Depends(get_current_user),
+    session: AsyncSession= Depends(get_session),
+    history_store: SnapshotStore | None= Depends(optional_history_store),
+):
     result= await session.execute(delete(Repository).where(Repository.id== repository_id, Repository.user_id== user.id))
     if result.rowcount== 0:
         raise HTTPException(404, "Repositório não encontrado")
+    if history_store is not None:
+        # o histórico deste repositório vai com ele; se o MongoDB falhar o repositório fica (e o pedido pode repetir-se)
+        try:
+            await history_store.delete_for_repository(str(user.id), str(repository_id))
+        except PyMongoError:
+            await session.rollback()
+            raise HTTPException(503, UNAVAILABLE)
     await session.commit()
     return Response(status_code=204)
