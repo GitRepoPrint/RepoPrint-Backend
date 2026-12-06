@@ -1,8 +1,8 @@
 """linddun false positives
 
-Revision ID: f6a8b0c2d4e5
-Revises: e5f7a9b1c3d4
-Create Date: 2026-11-18 10:00:00.000000
+Revision ID: 3e91c70b5da8
+Revises: f6a8b0c2d4e5
+Create Date: 2026-12-06 15:00:00.000000
 """
 from collections.abc import Sequence
 
@@ -10,8 +10,8 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision: str= "f6a8b0c2d4e5"
-down_revision: str | None= "e5f7a9b1c3d4"
+revision: str= "3e91c70b5da8"
+down_revision: str | None= "f6a8b0c2d4e5"
 branch_labels: str | Sequence[str] | None= None
 depends_on: str | Sequence[str] | None= None
 

@@ -1,15 +1,15 @@
 """linddun false positives by user
 
-Revision ID: a7b9c1d3e5f6
-Revises: f6a8b0c2d4e5
+Revision ID: d26f4b08e17c
+Revises: 3e91c70b5da8
 Create Date: 2026-12-06 16:00:00.000000
 """
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str= "a7b9c1d3e5f6"
-down_revision: str | None= "f6a8b0c2d4e5"
+revision: str= "d26f4b08e17c"
+down_revision: str | None= "3e91c70b5da8"
 branch_labels: str | Sequence[str] | None= None
 depends_on: str | Sequence[str] | None= None
 
