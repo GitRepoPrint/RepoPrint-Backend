@@ -2,7 +2,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.routers import dfd, github, health, linddun, me, repositories, stride
+from app.linddun.router import router as linddun_router
+from app.routers import dfd, github, health, me, repositories, stride
 from app.services.guard import DfdGuard
 
 
@@ -23,7 +24,7 @@ def create_app() -> FastAPI:
     app.include_router(me.router)
     app.include_router(repositories.router)
     app.include_router(dfd.router)
-    app.include_router(linddun.router)
+    app.include_router(linddun_router)
     app.include_router(stride.router)
 
     @app.get("/health")

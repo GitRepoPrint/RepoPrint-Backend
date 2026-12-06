@@ -7,8 +7,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
-from app.models import LinddunFalsePositive, User
-from app.schemas.linddun import LinddunFalsePositiveIn, LinddunFalsePositiveOut
+from app.linddun.models import LinddunFalsePositive
+from app.linddun.schemas import LinddunFalsePositiveIn, LinddunFalsePositiveOut
+from app.models import User
 from app.services import audit
 from app.services.auth import get_current_user
 from app.services.github import GitHubError, parse_repo_url

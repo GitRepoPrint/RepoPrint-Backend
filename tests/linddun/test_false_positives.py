@@ -3,7 +3,7 @@ import uuid
 import pytest
 from sqlalchemy import func, select
 
-from app.models import LinddunFalsePositive
+from app.linddun.models import LinddunFalsePositive
 
 from test_auth import bearer, client, keycloak, make_token
 
