@@ -1,7 +1,7 @@
 import uuid
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_session
 from app.models import Repository, User
 from app.schemas.repository import RepositoryIn, RepositoryOut
-from app.services import audit, github_oauth
+from app.services import analysis_stages, audit, background_analysis, github_oauth
 from app.services.auth import get_current_user
 from app.services.github import GitHubError, fetch_repository, parse_repo_url
 from app.services.github_oauth import GitHubOAuthError
@@ -23,11 +23,13 @@ DUPLICATE= "Este repositório já está associado"
 @router.get("", response_model=list[RepositoryOut])
 async def list_repositories(user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
     result= await session.scalars(select(Repository).where(Repository.user_id== user.id).order_by(Repository.created_at.desc(), Repository.id))
-    return list(result)
+    repositories= list(result)
+    analysis= await analysis_stages.states(session, [repository.id for repository in repositories])
+    return [RepositoryOut.model_validate(repository).model_copy(update={"analysis": analysis[repository.id]}) for repository in repositories]
 
 
 @router.post("", response_model=RepositoryOut, status_code=201)
-async def associate(body: RepositoryIn, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
+async def associate(body: RepositoryIn, request: Request, background: BackgroundTasks, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
     try:
         owner, repo= parse_repo_url(body.url)
     except GitHubError as error:
@@ -66,7 +68,11 @@ async def associate(body: RepositoryIn, user: User= Depends(get_current_user), s
         await session.rollback()
         raise HTTPException(409, DUPLICATE)
     await session.refresh(repository)
-    return repository
+    await analysis_stages.mark_running(session, repository.id, ("git", "dfd"))
+    analysis= await analysis_stages.states(session, [repository.id])
+    full_owner, full_repo= info["full_name"].split("/", 1)
+    background.add_task(background_analysis.run_initial, request.app.state.guard, user, full_owner, full_repo, info["private"])
+    return RepositoryOut.model_validate(repository).model_copy(update={"analysis": analysis[repository.id]})
 
 
 @router.delete("/{repository_id}", status_code=204)

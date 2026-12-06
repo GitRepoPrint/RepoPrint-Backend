@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from app.config import settings
 from app.db.session import get_session
 from app.models import User
-from app.services import github
+from app.services import background_analysis, github
 from app.services.auth import get_current_user
 from main import app
 
@@ -108,6 +108,17 @@ def signed_in(no_database):
     app.dependency_overrides[get_current_user]= lambda: user
     yield user
     app.dependency_overrides.pop(get_current_user, None)
+
+
+real_run_initial= background_analysis.run_initial
+
+
+@pytest.fixture(autouse=True)
+def no_background_analysis(monkeypatch):
+    async def skip(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(background_analysis, "run_initial", skip)
 
 
 @pytest.fixture(autouse=True)
