@@ -96,9 +96,92 @@ async def test_optional_blocks_do_not_break_the_analysis_when_github_refuses(ins
 async def test_the_run_stays_in_a_normal_number_of_requests(install):
     fake= install(FakeGitHub(sample=[commit("ana", datetime.now(timezone.utc) - timedelta(days=3))], closed=[pull(2)]))
 
-    await fetch_activity("o", "r")
+    data= await fetch_activity("o", "r")
 
-    assert len(fake.calls) <= 12
+    assert len(fake.calls)== 9
+    assert len(data["requests"])== 9
+
+
+UNPROTECTED= [{"name": "main", "protected": False}]
+
+
+async def test_a_branch_with_no_protection_says_no_to_every_rule(install):
+    install(FakeGitHub(branches=UNPROTECTED, branch_protection={"enabled": False, "required_status_checks": {"contexts": []}}))
+
+    data= await fetch_activity("o", "r")
+
+    assert data["branch_rules"]== {
+        "branch": "main",
+        "protected": False,
+        "pull_request_required": False,
+        "required_approvals": None,
+        "required_checks": [],
+        "force_push_blocked": False,
+        "deletion_blocked": False,
+    }
+
+
+async def test_rulesets_report_reviews_checks_and_blocked_pushes(install):
+    rules= [
+        {"type": "deletion", "parameters": None},
+        {"type": "non_fast_forward"},
+        {"type": "pull_request", "parameters": {"required_approving_review_count": 1}},
+        {"type": "pull_request", "parameters": {"required_approving_review_count": 2}},
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "test", "integration_id": 1}, {"context": "lint"}]}},
+    ]
+    install(FakeGitHub(rules=rules, branch_protection={"enabled": False, "required_status_checks": {"contexts": []}}))
+
+    assert (await fetch_activity("o", "r"))["branch_rules"]== {
+        "branch": "main",
+        "protected": True,
+        "pull_request_required": True,
+        "required_approvals": 2,
+        "required_checks": ["lint", "test"],
+        "force_push_blocked": True,
+        "deletion_blocked": True,
+    }
+
+
+async def test_classic_protection_hides_what_the_api_does_not_show(install):
+    install(FakeGitHub(branch_protection={"enabled": True, "required_status_checks": {"contexts": ["ci", "cla"]}}))
+
+    assert (await fetch_activity("o", "r"))["branch_rules"]== {
+        "branch": "main",
+        "protected": True,
+        "pull_request_required": None,
+        "required_approvals": None,
+        "required_checks": ["ci", "cla"],
+        "force_push_blocked": None,
+        "deletion_blocked": None,
+    }
+
+
+async def test_a_ruleset_beside_classic_protection_still_reports_its_own_rules(install):
+    install(FakeGitHub(rules=[{"type": "non_fast_forward"}], branch_protection={"enabled": True, "required_status_checks": {"contexts": ["ci"]}}))
+
+    rules= (await fetch_activity("o", "r"))["branch_rules"]
+
+    assert rules["force_push_blocked"] is True
+    assert rules["pull_request_required"] is None and rules["deletion_blocked"] is None
+    assert rules["required_checks"]== ["ci"]
+
+
+async def test_unreadable_rulesets_leave_the_answers_unknown(install):
+    install(FakeGitHub(rules_status=404, branch_protection={"enabled": False, "required_status_checks": {"contexts": []}}))
+
+    rules= (await fetch_activity("o", "r"))["branch_rules"]
+
+    assert rules["protected"] is True
+    assert rules["pull_request_required"] is None and rules["force_push_blocked"] is None and rules["deletion_blocked"] is None
+    assert rules["required_checks"] is None
+
+
+async def test_branch_rules_are_none_when_the_default_branch_cannot_be_read(install):
+    install(FakeGitHub(branches=[{"name": "other", "protected": False}]))
+
+    data= await fetch_activity("o", "r")
+
+    assert data["branch_rules"] is None and data["total_commits"]== 1200
 
 
 def test_weekly_commits_bucket_by_full_weeks_oldest_first():
@@ -235,3 +318,21 @@ async def test_the_endpoint_returns_contributors_without_emails(install, signed_
     assert [p["login"] for p in body["contributors"]]== ["ana", None]
     assert all(p["commits"]== 1 and p["last_commit_at"] for p in body["contributors"])
     assert "secret.example" not in response.text
+
+
+async def test_contributors_count_the_pull_requests_they_opened_among_the_closed_ones(install):
+    sample= [commit("Ana", datetime.now(timezone.utc) - timedelta(days=2)), commit("bia", datetime.now(timezone.utc) - timedelta(days=3)), commit(None, datetime.now(timezone.utc) - timedelta(days=4))]
+    install(FakeGitHub(sample=sample, closed=[pull(2, author="ana"), pull(3, author="ANA"), pull(1, merged=False, author="ana"), pull(4, author="caio")]))
+
+    data= await fetch_activity("o", "r")
+
+    made= {p["login"]: p["prs_made"] for p in data["contributors"]}
+    assert made== {"Ana": 3, "bia": 0, None: None}
+
+
+async def test_pull_requests_made_are_unknown_when_the_closed_ones_cannot_be_read(install):
+    install(FakeGitHub(sample=[commit("ana", datetime.now(timezone.utc) - timedelta(days=2))], pulls=False))
+
+    data= await fetch_activity("o", "r")
+
+    assert data["contributors"][0]["prs_made"] is None

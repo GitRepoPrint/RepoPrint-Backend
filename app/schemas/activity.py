@@ -27,12 +27,23 @@ class ContributorInfo(BaseModel):
     commits: int
     last_commit_at: datetime
     review_participation: float | None= None
+    prs_made: int | None= None
 
-class CodeOwnersInfo(BaseModel):
-    file: str | None
-    coverage: float
-    files_total: int
-    files_owned: int
+class BranchRules(BaseModel):
+    branch: str
+    protected: bool
+    pull_request_required: bool | None
+    required_approvals: int | None
+    required_checks: list[str] | None
+    force_push_blocked: bool | None
+    deletion_blocked: bool | None
+
+class RequestTrace(BaseModel):
+    method: str
+    path: str
+    query: dict[str, str]
+    status: int
+    why: str
 
 class RecentPr(BaseModel):
     number: int
@@ -60,5 +71,6 @@ class ActivityMetrics(BaseModel):
     punch_card: list[list[int]] | None= None
     recent_prs: list[RecentPr]= []
     contributors: list[ContributorInfo]= []
-    code_owners: CodeOwnersInfo | None= None
+    branch_rules: BranchRules | None= None
+    requests: list[RequestTrace]= []
     reviews_sampled: int= 0
