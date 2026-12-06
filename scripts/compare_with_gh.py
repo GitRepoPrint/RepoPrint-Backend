@@ -91,15 +91,15 @@ def reference(repo, now, api):
         if c["t"]!= "Bot" and c["l"]:
             per_login[c["l"]]= per_login.get(c["l"], 0) + 1
     window= api["contributors_window"]
-    head= json.loads(gh(f"repos/{repo}/commits?per_page=1"))[0]["sha"]
-    tree= json.loads(gh(f"repos/{repo}/git/trees/{head}?recursive=1"))
-    blobs= [e["path"] for e in tree["tree"] if e["type"]== "blob"]
-    owners_file= next((p for p in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS") if optional(lambda p=p: gh(f"repos/{repo}/contents/{p}?ref={head}"))), None)
-    errors= optional(lambda: json.loads(gh(f"repos/{repo}/codeowners/errors?ref={head}")).get("errors", []), None)
+    detail= optional(lambda: json.loads(gh(f"repos/{repo}/branches/{default}")), {})
+    rules= optional(lambda: json.loads(gh(f"repos/{repo}/rules/branches/{default}")))
     return {
         "total_commits": last_page(f"repos/{repo}/commits?per_page=1"),
         "commits_30d": last_page(f"repos/{repo}/commits?since={since_30}&per_page=1"),
         "commits_90d": len(commits_90),
+        "classic_protection": bool((detail.get("protection") or {}).get("enabled")),
+        "rule_types": None if rules is None else {r["type"] for r in rules},
+        "rule_approvals": None if rules is None else max([(r.get("parameters") or {}).get("required_approving_review_count", 0) for r in rules if r["type"]== "pull_request"], default=None),
         "active_contributors": len(people),
         "bots_excluded": len(bots),
         "median_pr_merge_time": round(statistics.median(hours), 1) if hours else None,
@@ -113,9 +113,6 @@ def reference(repo, now, api):
         "ci_conclusion": run[0]["conclusion"] if run else None,
         "login_commits": per_login,
         "review_nodes": reference_reviews(repo),
-        "owners_file": owners_file,
-        "tree_files": None if tree.get("truncated") else len(blobs),
-        "owners_errors": None if errors is None else len(errors),
         "weekly_commits": weekly(dates, now, window["since"] if not window["complete"] else now - timedelta(days=90)),
         "recent_prs": [{"number": p["number"], "hours": round(h, 1)} for p, h in zip(merged[-10:], hours[-10:])],
     }
@@ -133,6 +130,20 @@ def verdict(ok, minimum=False):
     return "MIN" if minimum else ("OK " if ok else "DIF")
 
 
+def rule_rows(rules, ref):
+    if rules is None:
+        return [("branch_rules", None, "unreadable", ref["rule_types"] is None)]
+    types= ref["rule_types"] or set()
+    hidden= ref["classic_protection"]
+    expect= lambda kind: True if kind in types else (None if hidden or ref["rule_types"] is None else False)
+    return [
+        ("rules_pull_request", rules["pull_request_required"], expect("pull_request"), rules["pull_request_required"]== expect("pull_request")),
+        ("rules_force_push_blocked", rules["force_push_blocked"], expect("non_fast_forward"), rules["force_push_blocked"]== expect("non_fast_forward")),
+        ("rules_deletion_blocked", rules["deletion_blocked"], expect("deletion"), rules["deletion_blocked"]== expect("deletion")),
+        ("rules_approvals", rules["required_approvals"], ref["rule_approvals"], rules["required_approvals"]== ref["rule_approvals"]),
+    ]
+
+
 def rows(api, ref):
     raw= api["raw_metrics"]
     window= api["contributors_window"]
@@ -140,11 +151,14 @@ def rows(api, ref):
     unknown= ref["protected"] is None or ref["branches_total"] is None or not api["branches"]
     ci= api["ci"] or {}
     partial= not window["complete"]
+    counted= any(r["query"].get("per_page")== "1" and "since" in r["query"] for r in api["requests"])
     list_ok= lambda a, b: len(a)== len(b) and all(abs(x - y) <= max(1, TOLERANCE * y) for x, y in zip(a, b))
     return [
         ("total_commits", api["total_commits"], ref["total_commits"], close(api["total_commits"], ref["total_commits"])),
-        ("commits_30d", raw["commits_last_30d"], ref["commits_30d"], close(raw["commits_last_30d"], ref["commits_30d"])),
-        ("commits_90d", raw["commits_last_90d"], ref["commits_90d"], close(raw["commits_last_90d"], ref["commits_90d"])),
+        ("commits_30d", raw["commits_last_30d"], ref["commits_30d"], close(raw["commits_last_30d"], ref["commits_30d"], partial)),
+        ("commits_90d", raw["commits_last_90d"], ref["commits_90d"], close(raw["commits_last_90d"], ref["commits_90d"]) if partial else raw["commits_last_90d"]== ref["commits_90d"]),
+        ("commits_90d_source", "count request" if counted else "sample size", "count request" if partial else "sample size", counted== partial),
+        *rule_rows(api["branch_rules"], ref),
         ("active_contributors", api["active_contributors"], ref["active_contributors"], close(api["active_contributors"], ref["active_contributors"], partial)),
         ("bots_excluded", api["bots_excluded"], ref["bots_excluded"], close(api["bots_excluded"], ref["bots_excluded"], partial)),
         ("median_pr_merge_time", api["median_pr_merge_time"], ref["median_pr_merge_time"], close(api["median_pr_merge_time"], ref["median_pr_merge_time"])),
@@ -158,9 +172,6 @@ def rows(api, ref):
         ("ci_conclusion", ci.get("conclusion"), ref["ci_conclusion"], ci.get("conclusion")== ref["ci_conclusion"]),
         ("top_contributors", [(p["login"], p["commits"]) for p in api["contributors"] if p["login"]][:3], [(p["login"], ref["login_commits"].get(p["login"])) for p in api["contributors"] if p["login"]][:3], all(ref["login_commits"].get(p["login"])== p["commits"] for p in api["contributors"] if p["login"])),
         ("contributors_sorted", len(api["contributors"]), min(len(ref["login_commits"]), 10), [p["commits"] for p in api["contributors"]]== sorted((p["commits"] for p in api["contributors"]), reverse=True)),
-        ("codeowners_file", (api["code_owners"] or {}).get("file"), ref["owners_file"], api["code_owners"] is None or api["code_owners"]["file"]== ref["owners_file"]),
-        ("codeowners_files_total", (api["code_owners"] or {}).get("files_total"), ref["tree_files"], api["code_owners"] is None or ref["tree_files"] is None or api["code_owners"]["files_total"]== ref["tree_files"]),
-        ("codeowners_coverage_in_range", (api["code_owners"] or {}).get("coverage"), f"file errors={ref['owners_errors']}", api["code_owners"] is None or (0 <= api["code_owners"]["coverage"] <= 100 and (api["code_owners"]["file"] is not None or api["code_owners"]["coverage"]== 0))),
         ("review_participation", {p["login"]: p["review_participation"] for p in api["contributors"] if p["login"]}, {p["login"]: share(ref["review_nodes"] or [], p["login"]) for p in api["contributors"] if p["login"]}, all(p["review_participation"]== share(ref["review_nodes"] or [], p["login"]) for p in api["contributors"] if p["login"])),
         ("reviews_sampled", api["reviews_sampled"], len(ref["review_nodes"] or []), api["reviews_sampled"]== len(ref["review_nodes"] or [])),
         ("weekly_commits", api["weekly_commits"], ref["weekly_commits"], list_ok(api["weekly_commits"], ref["weekly_commits"])),
@@ -182,7 +193,7 @@ async def check(repo, token):
     now= datetime.now(timezone.utc)
     api= await fetch_activity(owner, name, token)
     ref= reference(repo, now, api)
-    print(f"== {repo} (contributors window complete={api['contributors_window']['complete']}, commits read={api['contributors_window']['commits_read']})")
+    print(f"== {repo} (contributors window complete={api['contributors_window']['complete']}, commits read={api['contributors_window']['commits_read']}, requests={len(api['requests'])})")
     failed= 0
     for label, value, expected, ok in rows(api, ref) + own_checks(api):
         minimum= not ok and label in ("active_contributors", "bots_excluded") and not api["contributors_window"]["complete"]
