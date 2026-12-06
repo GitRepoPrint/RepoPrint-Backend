@@ -6,10 +6,10 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.session import get_session
+from app.db.session import get_session, get_sessionmaker
 from app.models import User
 from app.schemas.activity import ActivityMetrics
-from app.services import audit, github_oauth, keycloak_admin
+from app.services import analysis_stages, audit, github_oauth, keycloak_admin
 from app.services.auth import current_claims, find_or_create_user, get_current_user
 from app.services.github import GitHubError, get_activity as load_activity, parse_repo_url
 from app.services.github_oauth import GitHubOAuthError
@@ -95,7 +95,8 @@ async def get_activity(
     token= None
     try:
         token= await github_oauth.user_token(session, user.id)
-        data= await load_activity(owner, repo, token=token, scope=str(user.id))
+        async with analysis_stages.tracked(get_sessionmaker(), user, owner, repo, "git"):
+            data= await load_activity(owner, repo, token=token, scope=str(user.id))
         outcome= "ok"
         return data
     except GitHubOAuthError as e:

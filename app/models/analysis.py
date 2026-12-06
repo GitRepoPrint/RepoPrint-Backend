@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, Integer, String, Text
+from sqlalchemy import DateTime, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -16,6 +16,17 @@ class AnalysisRun(IdMixin, CreatedAtMixin, Base):
     status: Mapped[str]= mapped_column(String)
     commit_sha: Mapped[str | None]= mapped_column(String)
     branch: Mapped[str | None]= mapped_column(String)
+    completed_at: Mapped[datetime | None]= mapped_column(DateTime(timezone=True))
+
+
+class AnalysisStage(IdMixin, CreatedAtMixin, Base):
+    __tablename__= "analysis_stages"
+    __table_args__= (UniqueConstraint("repository_id", "stage"),)
+
+    repository_id: Mapped[uuid.UUID]= foreign_key("repositories.id")
+    stage: Mapped[str]= mapped_column(String)
+    status: Mapped[str]= mapped_column(String)
+    started_at: Mapped[datetime]= mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None]= mapped_column(DateTime(timezone=True))
 
 

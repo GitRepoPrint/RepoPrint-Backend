@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import (
     ActivityMetrics,
     AnalysisRun,
+    AnalysisStage,
     AuditLog,
     ChatConversation,
     ChatMessage,
@@ -45,6 +46,7 @@ async def export_user_data(session: AsyncSession, user: User) -> dict:
         "teams_owned": await rows(session, Team, Team.owner_id == user.id),
         "team_memberships": await rows(session, TeamMember, TeamMember.user_id == user.id),
         "repositories": repositories,
+        "analysis_stages": await rows(session, AnalysisStage, AnalysisStage.repository_id.in_(repository_ids)),
         "analysis_runs": runs,
         "activity_metrics": await rows(session, ActivityMetrics, ActivityMetrics.analysis_run_id.in_(run_ids)),
         "dfd_graphs": await rows(session, DfdGraph, DfdGraph.analysis_run_id.in_(run_ids)),
