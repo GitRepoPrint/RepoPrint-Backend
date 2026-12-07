@@ -9,6 +9,8 @@ from app.models import (
     ChatMessage,
     DfdGraph,
     FalsePositiveFeedback,
+    GitHubInstallation,
+    LinddunFalsePositive,
     Repository,
     Team,
     TeamMember,
@@ -17,6 +19,7 @@ from app.models import (
     UserOAuth,
 )
 from app.services import audit, github_oauth, keycloak_admin
+from app.services.history.store import SnapshotStore
 
 SECRET_COLUMNS= {"access_token", "refresh_token"}
 
@@ -30,7 +33,7 @@ async def rows(session: AsyncSession, model, condition) -> list[dict]:
     return [row_dict(row) for row in await session.scalars(select(model).where(condition))]
 
 
-async def export_user_data(session: AsyncSession, user: User) -> dict:
+async def export_user_data(session: AsyncSession, user: User, history_store: SnapshotStore | None= None) -> dict:
     repositories= await rows(session, Repository, Repository.user_id == user.id)
     repository_ids= [repository["id"] for repository in repositories]
     runs= await rows(session, AnalysisRun, (AnalysisRun.user_id == user.id) | AnalysisRun.repository_id.in_(repository_ids))
@@ -40,6 +43,7 @@ async def export_user_data(session: AsyncSession, user: User) -> dict:
     return {
         "account": row_dict(user),
         "linked_accounts": await rows(session, UserOAuth, UserOAuth.user_id == user.id),
+        "github_installations": await rows(session, GitHubInstallation, GitHubInstallation.user_id == user.id),
         "teams_owned": await rows(session, Team, Team.owner_id == user.id),
         "team_memberships": await rows(session, TeamMember, TeamMember.user_id == user.id),
         "repositories": repositories,
@@ -48,14 +52,20 @@ async def export_user_data(session: AsyncSession, user: User) -> dict:
         "dfd_graphs": await rows(session, DfdGraph, DfdGraph.analysis_run_id.in_(run_ids)),
         "threat_findings": await rows(session, ThreatFinding, ThreatFinding.analysis_run_id.in_(run_ids)),
         "false_positive_feedbacks": await rows(session, FalsePositiveFeedback, FalsePositiveFeedback.user_id == user.id),
+        "linddun_false_positives": await rows(session, LinddunFalsePositive, LinddunFalsePositive.user_id == user.id),
         "chat_conversations": conversations,
         "chat_messages": await rows(session, ChatMessage, ChatMessage.conversation_id.in_(conversation_ids)),
         "audit_logs": await rows(session, AuditLog, AuditLog.user_id == user.id),
+        # só os metadados e o resumo de cada registo do histórico: o conteúdo cifrado fica de fora e abre-se pelo próprio histórico
+        "history_snapshots": await history_store.export_for_user(str(user.id)) if history_store is not None else [],
     }
 
 
-async def delete_account(session: AsyncSession, sub: str) -> None:
+async def delete_account(session: AsyncSession, sub: str, history_store: SnapshotStore | None= None) -> None:
     user_id= await session.scalar(select(User.id).where(User.keycloak_sub == sub))
+    if user_id and history_store is not None:
+        # primeiro o histórico: se o MongoDB falhar, ainda não se apagou mais nada e o pedido pode repetir-se sem deixar registos órfãos
+        await history_store.delete_for_user(str(user_id))
     if user_id:
         await github_oauth.revoke_stored(session, user_id)
     removed= await session.execute(delete(User).where(User.keycloak_sub == sub).returning(User.id))

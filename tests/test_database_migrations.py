@@ -21,6 +21,8 @@ EXPECTED_TABLES= {
     "chat_messages",
     "dfd_graphs",
     "false_positive_feedbacks",
+    "github_installations",
+    "linddun_false_positives",
     "repositories",
     "team_members",
     "teams",
