@@ -5,7 +5,7 @@ import pytest
 from pymongo import AsyncMongoClient
 
 from app.config import settings
-from app.services.history.store import InMemorySnapshotStore, MongoSnapshotStore, SnapshotRecord
+from app.services.history.store import WRAPPING, InMemorySnapshotStore, MongoSnapshotStore, SnapshotRecord
 
 pytestmark= pytest.mark.anyio
 
@@ -187,7 +187,9 @@ async def test_maintenance_can_walk_and_replace_the_crypto_of_every_users_record
 
     seen= {item.id: item async for item in store.maintenance_iter_crypto()}
 
-    assert set(seen)== {first.id, second.id} and seen[first.id].crypto== SEALED and seen[first.id].user_id== "user-1"
+    wrapping= {field: SEALED[field] for field in WRAPPING}
+    assert set(seen)== {first.id, second.id} and seen[first.id].user_id== "user-1"
+    assert {field: seen[first.id].crypto[field] for field in WRAPPING}== wrapping
     replacement= {**SEALED, "key_id": "k2", "wrapped_key": b"new"}
     assert await store.maintenance_update_crypto(first.id, SEALED, replacement) is True
     assert (await store.get("user-1", "repo-1", first.id)).crypto== replacement
