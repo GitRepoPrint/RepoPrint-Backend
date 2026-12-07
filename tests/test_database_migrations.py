@@ -16,6 +16,7 @@ from conftest import alembic_config
 EXPECTED_TABLES= {
     "activity_metrics",
     "analysis_runs",
+    "analysis_stages",
     "audit_logs",
     "chat_conversations",
     "chat_messages",

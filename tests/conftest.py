@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import itertools
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -15,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from app.config import settings
 from app.db.session import get_session
 from app.models import User
-from app.services import github
+from app.services import background_analysis, github
 from app.services.auth import get_current_user
 from main import app
 
@@ -111,6 +110,17 @@ def signed_in(no_database):
     app.dependency_overrides.pop(get_current_user, None)
 
 
+real_run_initial= background_analysis.run_initial
+
+
+@pytest.fixture(autouse=True)
+def no_background_analysis(monkeypatch):
+    async def skip(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(background_analysis, "run_initial", skip)
+
+
 @pytest.fixture(autouse=True)
 def fresh_dfd_guard():
     """A aplicação dos testes é a mesma em todos: sem isto, o que um teste guardou na cache do /dfd aparecia no seguinte."""
@@ -141,10 +151,10 @@ def commit(login, when, *, bot=False, email="anon@example.com"):
 PULL_NUMBERS= itertools.count(1)
 
 
-def pull(hours, *, merged=True, day=1):
+def pull(hours, *, merged=True, day=1, author=None):
     created= datetime(2026, 10, day, tzinfo=timezone.utc)
     done= (created + timedelta(hours=hours)).isoformat()
-    return {"number": next(PULL_NUMBERS), "created_at": created.isoformat(), "merged_at": done if merged else None}
+    return {"number": next(PULL_NUMBERS), "created_at": created.isoformat(), "merged_at": done if merged else None, "user": {"login": author} if author else None}
 
 
 def count_response(count):
@@ -154,24 +164,21 @@ def count_response(count):
 
 
 class FakeGitHub:
-    def __init__(self, *, total=1200, last_30d=40, last_90d=300, sample=(), closed=(), open_prs=3, open_issues_count=10, pulls=True, empty=False, missing=False, limited=False, private=False, unauthorized=False, canonical=None, branches=None, ci="success", license_="MIT", actions_forbidden=False, files=None, codeowners=None, codeowners_path=".github/CODEOWNERS", tree_truncated=False, tree_missing=False, reviews=None, graphql_status=200, graphql_errors=False):
+    def __init__(self, *, total=1200, last_90d=300, sample=(), closed=(), open_prs=3, open_issues_count=10, pulls=True, empty=False, missing=False, limited=False, private=False, unauthorized=False, canonical=None, branches=None, ci="success", license_="MIT", actions_forbidden=False, branch_protection=None, rules=None, rules_status=200, reviews=None, graphql_status=200, graphql_errors=False):
         self.canonical= canonical
         self.branches= [{"name": "main", "protected": True}, {"name": "develop", "protected": False}] if branches is None else branches
         self.ci= ci
         self.license_= license_
         self.actions_forbidden= actions_forbidden
-        self.files= ["README.md", "src/app.py"] if files is None else list(files)
-        self.codeowners= codeowners
-        self.codeowners_path= codeowners_path
-        self.tree_truncated= tree_truncated
-        self.tree_missing= tree_missing
+        self.branch_protection= branch_protection
+        self.rules= [] if rules is None else rules
+        self.rules_status= rules_status
         self.reviews= reviews
         self.graphql_status= graphql_status
         self.graphql_errors= graphql_errors
         self.private= private
         self.unauthorized= unauthorized
         self.total= total
-        self.last_30d= last_30d
         self.last_90d= last_90d
         self.sample= list(sample)
         self.closed= list(closed)
@@ -200,10 +207,10 @@ class FakeGitHub:
             return self._pulls(params)
         if path.endswith("/graphql"):
             return self._graphql()
-        if "/git/trees/" in path:
-            return self._tree()
-        if "/contents/" in path:
-            return self._contents(path)
+        if "/rules/branches/" in path:
+            return httpx.Response(self.rules_status, json=self.rules)
+        if "/branches/" in path:
+            return self._branch(path)
         if path.endswith("/branches"):
             return self._branches(params)
         if path.endswith("/actions/runs"):
@@ -223,9 +230,7 @@ class FakeGitHub:
         if params.get("per_page")== "1":
             if "since" not in params:
                 return count_response(self.total)
-            since= datetime.fromisoformat(params["since"])
-            recent= datetime.now(timezone.utc) - since < timedelta(days=60)
-            return count_response(self.last_30d if recent else self.last_90d)
+            return count_response(self.last_90d)
         page= int(params.get("page", 1))
         chunk= self.sample[(page - 1) * 100 : page * 100]
         headers= {}
@@ -244,19 +249,15 @@ class FakeGitHub:
         ]
         return httpx.Response(200, json={"data": {"repository": {"pullRequests": {"nodes": nodes}}}})
 
-    def _tree(self):
-        if self.tree_missing:
+    def _branch(self, path):
+        name= path.rsplit("/branches/", 1)[1]
+        match= next((b for b in self.branches if b["name"]== name), None)
+        if match is None:
             return httpx.Response(404)
-        paths= list(self.files)
-        if self.codeowners is not None and self.codeowners_path not in paths:
-            paths.append(self.codeowners_path)
-        return httpx.Response(200, json={"truncated": self.tree_truncated, "tree": [{"path": p, "type": "blob"} for p in paths] + [{"path": "src", "type": "tree"}]})
-
-    def _contents(self, path):
-        if self.codeowners is None or not path.endswith("/" + self.codeowners_path):
-            return httpx.Response(404)
-        encoded= base64.b64encode(self.codeowners.encode()).decode()
-        return httpx.Response(200, json={"encoding": "base64", "content": encoded})
+        detail= {"name": name, "protected": match["protected"]}
+        if self.branch_protection is not None:
+            detail["protection"]= self.branch_protection
+        return httpx.Response(200, json=detail)
 
     def _branches(self, params):
         items= [b for b in self.branches if b["protected"]] if params.get("protected")== "true" else self.branches

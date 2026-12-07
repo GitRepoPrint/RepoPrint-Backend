@@ -9,10 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.session import get_session
+from app.db.session import get_session, get_sessionmaker
 from app.models import User
 from app.schemas.dfd import DfdGraph
-from app.services import github_app
+from app.services import analysis_stages, github_app
 from app.services.auth import optional_user
 from app.services.code_fetcher import FetchResult, download_archive, fetch_repository_files
 from app.services.dfd import build_dfd, parse_files
@@ -135,10 +135,12 @@ async def get_dfd(
 ):
     admission= await _admit(request, url, group_by, user)
     if admission.cached is not None:
+        await analysis_stages.mark_completed(get_sessionmaker(), user, admission.owner, admission.repo, "dfd")
         return admission.cached
     try:
         token= await _private_token(admission, user, session)
-        result= await _analyse_repository(admission.owner, admission.repo, group_by, token=token)
+        async with analysis_stages.tracked(get_sessionmaker(), user, admission.owner, admission.repo, "dfd"):
+            result= await _analyse_repository(admission.owner, admission.repo, group_by, token=token)
         request.app.state.guard.cache.set(admission.key, result)
         return result
     except (GitHubError, httpx.HTTPError) as error:
@@ -176,6 +178,8 @@ async def stream_dfd(
     guard= request.app.state.guard
 
     if admission.cached is not None:
+        await analysis_stages.mark_completed(get_sessionmaker(), user, admission.owner, admission.repo, "dfd")
+
         async def cached():
             yield _line(_result_event(admission.cached))
 
@@ -186,6 +190,9 @@ async def stream_dfd(
     except BaseException:
         admission.lease.release()
         raise
+
+    run= analysis_stages.StageRun(get_sessionmaker(), user, admission.owner, admission.repo, "dfd")
+    await run.begin()
 
     async def events():
         loop= asyncio.get_running_loop()
@@ -213,11 +220,13 @@ async def stream_dfd(
             wake.set()
 
         task= asyncio.create_task(work())
+        outcome= False
         try:
             while True:
                 while pending:
                     yield _line(pending.popleft())
                 if final:
+                    outcome= final[0]["type"]== "result"
                     yield _line(final[0])
                     break
                 wake.clear()
@@ -228,5 +237,6 @@ async def stream_dfd(
             # o cliente desligou (ou acabou): pára-se o trabalho e devolve-se a vaga
             task.cancel()
             admission.lease.release()
+            await run.end(outcome)
 
     return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
