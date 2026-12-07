@@ -24,6 +24,7 @@ EXPECTED_TABLES= {
     "github_installations",
     "linddun_false_positives",
     "repositories",
+    "stride_false_positives",
     "team_members",
     "teams",
     "threat_findings",

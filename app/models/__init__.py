@@ -5,6 +5,7 @@ from app.models.chat import ChatConversation, ChatMessage
 from app.models.feedback import FalsePositiveFeedback
 from app.models.repository import Repository
 from app.models.user import GitHubInstallation, Team, TeamMember, User, UserOAuth
+from app.stride.models import StrideFalsePositive
 
 __all__= [
     "ActivityMetrics",
@@ -17,6 +18,7 @@ __all__= [
     "GitHubInstallation",
     "LinddunFalsePositive",
     "Repository",
+    "StrideFalsePositive",
     "Team",
     "TeamMember",
     "ThreatFinding",
