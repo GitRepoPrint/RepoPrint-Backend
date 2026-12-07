@@ -12,6 +12,8 @@ dependencies = [
     "pyjwt[crypto]>=2.15.1",
     "sqlalchemy[asyncio]>=2.1.8",
     "uvicorn>=0.54.0",
+    "pymongo>=4.13",
+    "cryptography>=45",
 ]
 
 [dependency-groups]
@@ -21,5 +23,5 @@ dev = [
 
 [tool.pytest.ini_options]
 pythonpath= ["."]
-testpaths= ["tests"]
-markers= ["github_live: talks to the real GitHub, needs RUN_GITHUB_LIVE=1 and gh auth"]
+testpaths = ["tests"]
+markers = ["github_live: talks to the real GitHub, needs RUN_GITHUB_LIVE=1 and gh auth"]

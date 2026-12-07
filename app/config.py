@@ -42,11 +42,29 @@ class Settings(BaseSettings):
     github_app_private_key: SecretStr | None= None
     github_app_redirect_uri: str= "http://localhost:3000/api/github/app/callback"
 
+    # Histórico das análises (MongoDB): ver app/services/history/
+    mongo_url: SecretStr | None= None
+    mongo_db: str= "repoprint"
+    # "id:chave,id:chave" (cada chave são 32 bytes em base64): as chaves mestras que protegem as chaves de cada registo
+    history_master_keys: SecretStr | None= None
+    history_active_key_id: str | None= None  # a chave (de history_master_keys) que cifra os registos novos
+    history_retention_days: int= 365         # passado este tempo o MongoDB apaga o registo sozinho
+    history_max_per_repo: int= 50            # registos guardados por utilizador e repositório (cheio, o mais antigo sai para dar lugar ao novo)
+    history_min_interval_minutes: int= 60    # o mesmo commit não volta a ser guardado antes de passar este tempo (0 desliga)
+    history_max_payload_bytes: int= 12 * 1024 * 1024  # tamanho máximo de uma análise (BSON, antes de comprimir)
+    history_rate_limit: int= 10              # registos novos por cliente e por janela (0 desliga)
+    history_rate_window_seconds: int= 60
+
     model_config= SettingsConfigDict(env_file=".env", extra="ignore")
 
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def history_configured(self) -> bool:
+        return bool(self.mongo_url and self.history_master_keys and self.history_active_key_id)
+
     @property
     def realm_url(self) -> str:
         return self.keycloak_url or self.keycloak_issuer

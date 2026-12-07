@@ -1,4 +1,5 @@
 from app.models.analysis import ActivityMetrics, AnalysisRun, AnalysisStage, DfdGraph, ThreatFinding
+from app.linddun.models import LinddunFalsePositive
 from app.models.audit import AuditLog
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.feedback import FalsePositiveFeedback
@@ -15,6 +16,7 @@ __all__= [
     "DfdGraph",
     "FalsePositiveFeedback",
     "GitHubInstallation",
+    "LinddunFalsePositive",
     "Repository",
     "Team",
     "TeamMember",
