@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
+
     @property
     def history_configured(self) -> bool:
         return bool(self.mongo_url and self.history_master_keys and self.history_active_key_id)
