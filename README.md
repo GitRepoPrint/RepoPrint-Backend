@@ -20,6 +20,9 @@ uv run pytest
 | `GET /repositories/{id}/history/snapshots` | the recorded analyses' summaries, newest first |
 | `GET /repositories/{id}/history/snapshots/{snapshot_id}` | one recorded analysis, decrypted: `payload.dfd` and `payload.git` |
 | `DELETE /repositories/{id}/history/snapshots/{snapshot_id}` | deletes one |
+| `GET /stride/false-positives?repository=` | the STRIDE threats you marked as false positives in a repository (the analysis itself runs in the frontend) |
+| `POST /stride/false-positives` | marks one: `{"repository", "threat": {"threat_id", "component_id", "category", ...}, "reason"}`. Marking the same threat again only updates the reason |
+| `DELETE /stride/false-positives/{id}` | unmarks one of yours |
 
 ## Settings
 
