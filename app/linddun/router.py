@@ -12,7 +12,7 @@ from app.linddun.schemas import LinddunFalsePositiveIn, LinddunFalsePositiveOut
 from app.models import User
 from app.services import audit
 from app.services.auth import get_current_user
-from app.services.github import GitHubError, parse_repo_url
+from app.services.github import GitHubError, canonical_repo_url
 
 router= APIRouter(prefix="/linddun/false-positives", tags=["linddun"])
 
@@ -20,10 +20,9 @@ router= APIRouter(prefix="/linddun/false-positives", tags=["linddun"])
 def _repository_url(repository: str) -> str:
     """O repositório sempre escrito da mesma forma, como em `repositories.url`."""
     try:
-        owner, repo= parse_repo_url(repository if "://" in repository else f"https://github.com/{repository}")
+        return canonical_repo_url(repository)
     except GitHubError as error:
         raise HTTPException(error.status, error.message)
-    return f"https://github.com/{owner}/{repo}".lower()
 
 
 @router.get("", response_model=list[LinddunFalsePositiveOut])
