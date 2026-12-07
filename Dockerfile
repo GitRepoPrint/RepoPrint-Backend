@@ -5,7 +5,9 @@ ENV UV_COMPILE_BYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH"
 
-RUN apt-get update \
+ARG APT_DAY=""
+RUN : "$APT_DAY" \
+ && apt-get update \
  && apt-get upgrade -y \
  && rm -rf /var/lib/apt/lists/* \
  && python -m pip uninstall -y pip

@@ -133,6 +133,15 @@ def fresh_dfd_guard():
 
 
 @pytest.fixture(autouse=True)
+def fresh_mongo_client():
+    from app.routers.history import _mongo
+
+    _mongo.cache_clear()
+    yield
+    _mongo.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def clean_cache():
     github._cache.clear()
     yield
