@@ -150,3 +150,45 @@ async def test_the_export_includes_the_stages_and_deleting_the_repository_remove
 
     await client.delete(f"/repositories/{created['id']}", headers=headers())
     assert await stage_rows(same_session)== []
+
+
+async def stride_linddun_completed(session):
+    repository_id= await session.scalar(select(Repository.id))
+    now= datetime.now(timezone.utc)
+    session.add(AnalysisStage(repository_id=repository_id, stage="stride_linddun", status="completed", started_at=now, completed_at=now))
+    await session.commit()
+
+
+async def test_a_new_dfd_puts_stride_linddun_back_to_pending(client, same_session, hub):
+    hub.repos.private= False
+    await associate(client, URL)
+    await stride_linddun_completed(same_session)
+    user= await same_session.scalar(select(User))
+
+    async with analysis_stages.tracked(analysis_stages.bound(same_session), user, "o", "r", "dfd"):
+        pass
+
+    assert (await listed(client))[0]["analysis"]["stages"]["stride_linddun"]== "pending"
+
+
+async def test_a_dfd_from_the_cache_keeps_stride_linddun(client, same_session, hub):
+    hub.repos.private= False
+    await associate(client, URL)
+    await stride_linddun_completed(same_session)
+    user= await same_session.scalar(select(User))
+
+    await analysis_stages.mark_completed(analysis_stages.bound(same_session), user, "o", "r", "dfd")
+
+    assert (await listed(client))[0]["analysis"]["stages"]["stride_linddun"]== "completed"
+
+
+async def test_another_stage_keeps_stride_linddun(client, same_session, hub):
+    hub.repos.private= False
+    await associate(client, URL)
+    await stride_linddun_completed(same_session)
+    user= await same_session.scalar(select(User))
+
+    async with analysis_stages.tracked(analysis_stages.bound(same_session), user, "o", "r", "git"):
+        pass
+
+    assert (await listed(client))[0]["analysis"]["stages"]["stride_linddun"]== "completed"

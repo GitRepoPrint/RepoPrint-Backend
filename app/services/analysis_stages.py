@@ -4,7 +4,7 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,8 @@ FAILED= "failed"
 PENDING= "pending"
 NEEDS_APP= "needs_app"
 STALE_AFTER= timedelta(minutes=10)
+#: o STRIDE e o LINDDUN correm no navegador sobre o DFD: é o frontend que avisa quando acabam (ver `report`)
+STRIDE_LINDDUN= "stride_linddun"
 
 SessionFactory= Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
@@ -33,11 +35,14 @@ def bound(session: AsyncSession) -> SessionFactory:
 
 
 class StageRun:
-    def __init__(self, open_session: SessionFactory, user: User | None, owner: str, repo: str, stage: str):
+    """`fresh`: o trabalho é feito agora. Falso quando o resultado vem da cache, e então um DFD não repõe o STRIDE/LINDDUN."""
+
+    def __init__(self, open_session: SessionFactory, user: User | None, owner: str, repo: str, stage: str, fresh: bool= True):
         self.open_session= open_session
         self.user= user
         self.url= f"https://github.com/{owner}/{repo}".lower()
         self.stage= stage
+        self.fresh= fresh
         self.repository_id: uuid.UUID | None= None
 
     async def begin(self) -> None:
@@ -54,6 +59,9 @@ class StageRun:
                     .values(repository_id=self.repository_id, stage=self.stage, status=RUNNING, started_at=now)
                     .on_conflict_do_update(constraint="uq_analysis_stages_repository_id_stage", set_={"status": RUNNING, "started_at": now})
                 )
+                if self.stage== "dfd" and self.fresh:
+                    # Um DFD novo: o STRIDE/LINDDUN que se avisou era sobre o anterior, por isso volta a "pending"
+                    await session.execute(delete(AnalysisStage).where(AnalysisStage.repository_id== self.repository_id, AnalysisStage.stage== STRIDE_LINDDUN))
                 await session.commit()
             except Exception:
                 await session.rollback()
@@ -86,7 +94,7 @@ async def tracked(open_session: SessionFactory, user: User | None, owner: str, r
 
 
 async def mark_completed(open_session: SessionFactory, user: User | None, owner: str, repo: str, stage: str) -> None:
-    run= StageRun(open_session, user, owner, repo, stage)
+    run= StageRun(open_session, user, owner, repo, stage, fresh=False)
     await run.begin()
     await run.end(True)
 
