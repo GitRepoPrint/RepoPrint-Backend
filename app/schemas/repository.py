@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -8,6 +9,12 @@ STAGES= ("git", "dfd", "stride_linddun")
 
 class RepositoryIn(BaseModel):
     url: str
+
+
+class StrideLinddunReportIn(BaseModel):
+    """O aviso do frontend: o STRIDE e o LINDDUN correm no navegador. `repository` é "owner/repo" ou o URL do GitHub."""
+    repository: str= Field(min_length=1, max_length=500)
+    status: Literal["completed", "failed"]
 
 
 class AnalysisOut(BaseModel):

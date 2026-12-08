@@ -110,6 +110,31 @@ async def mark_running(session: AsyncSession, repository_id: uuid.UUID, stages: 
     await session.commit()
 
 
+async def report(session: AsyncSession, user: User, url: str, status: str) -> AnalysisOut | None:
+    """O frontend avisa que o STRIDE e o LINDDUN acabaram (`completed`) ou falharam (`failed`) sobre o DFD do repositório.
+
+    Devolve None se o repositório não for desta pessoa. Fica tudo como está se o DFD não estiver concluído (sem DFD não há
+    análise, e a etapa continua "pending") ou se o STRIDE/LINDDUN já estiver concluído para este DFD: voltar a abrir a página
+    não muda nada. Um DFD novo volta a pôr a etapa em "pending" (ver `StageRun.begin`)."""
+    repository_id= await session.scalar(select(Repository.id).where(Repository.user_id== user.id, Repository.url== url))
+    if repository_id is None:
+        return None
+    current= {
+        row.stage: row.status
+        for row in await session.scalars(select(AnalysisStage).where(AnalysisStage.repository_id== repository_id, AnalysisStage.stage.in_(("dfd", STRIDE_LINDDUN))))
+    }
+    if current.get("dfd")== COMPLETED and current.get(STRIDE_LINDDUN)!= COMPLETED:
+        now= datetime.now(timezone.utc)
+        values= {"status": status, "started_at": now, "completed_at": now if status== COMPLETED else None}
+        await session.execute(
+            insert(AnalysisStage)
+            .values(repository_id=repository_id, stage=STRIDE_LINDDUN, **values)
+            .on_conflict_do_update(constraint="uq_analysis_stages_repository_id_stage", set_=values)
+        )
+        await session.commit()
+    return (await states(session, [repository_id]))[repository_id]
+
+
 async def states(session: AsyncSession, repository_ids: list[uuid.UUID]) -> dict[uuid.UUID, AnalysisOut]:
     found= {repository_id: AnalysisOut() for repository_id in repository_ids}
     if not repository_ids:
