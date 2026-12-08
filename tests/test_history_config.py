@@ -1,6 +1,13 @@
+import pytest
 from pydantic import SecretStr
 
 from app.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch):
+    for name in ("MONGO_URL", "MONGO_DB", "HISTORY_MASTER_KEYS", "HISTORY_ACTIVE_KEY_ID"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def fresh(**values) -> Settings:

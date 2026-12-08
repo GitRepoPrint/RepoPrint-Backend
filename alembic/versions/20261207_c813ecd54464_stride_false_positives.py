@@ -1,7 +1,7 @@
 """stride false positives
 
 Revision ID: c813ecd54464
-Revises: d26f4b08e17c
+Revises: b8d0f2a4c6e1
 Create Date: 2026-12-07 18:00:00.000000
 """
 from collections.abc import Sequence
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision: str= "c813ecd54464"
-down_revision: str | None= "d26f4b08e17c"
+down_revision: str | None= "b8d0f2a4c6e1"
 branch_labels: str | Sequence[str] | None= None
 depends_on: str | Sequence[str] | None= None
 

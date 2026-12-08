@@ -1,17 +1,16 @@
 import asyncio
-import base64
 import re
 import statistics
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 import httpx
 from app.config import settings
-from app.services.codeowners import count_owned, parse as parse_codeowners
 
 MAX_COMMIT_PAGES= 5
 WEEKS= 12
 RECENT_PRS= 10
 MAX_CONTRIBUTORS= 10
-MAX_TREE_FILES= 60000
 REVIEW_PRS= 50
 REVIEWS_PER_PR= 30
 REVIEWS_QUERY= """
@@ -23,7 +22,6 @@ query($owner: String!, $name: String!, $prs: Int!, $reviews: Int!) {
   }
 }
 """
-CODEOWNERS_PATHS= (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
 WEEK_SECONDS= 7 * 24 * 3600
 CI_PASSING= {"success": True, "failure": False, "timed_out": False, "startup_failure": False}
 API = settings.github_api_url
@@ -61,8 +59,8 @@ def _headers(token: str | None= None) -> dict:
     return headers
 
 
-async def _get(client: httpx.AsyncClient, path: str, **params) -> httpx.Response:
-    response= await client.get(path, params=params or None)
+async def _get(client: httpx.AsyncClient, path: str, why: str= "", **params) -> httpx.Response:
+    response= await client.get(path, params=params or None, extensions={"why": why})
 
     if response.status_code== 401:
         raise GitHubError(401, "Token do GitHub inválido")
@@ -77,16 +75,16 @@ async def _get(client: httpx.AsyncClient, path: str, **params) -> httpx.Response
     return response
 
 
-async def _count(client: httpx.AsyncClient, path: str, **params) -> int:
-    response= await _get(client, path, per_page=1, **params)
+async def _count(client: httpx.AsyncClient, path: str, why: str= "", **params) -> int:
+    response= await _get(client, path, why, per_page=1, **params)
     last= response.links.get("last")
     if last:
         return int(re.search(r"[?&]page=(\d+)", last["url"]).group(1))
     return len(response.json())
 
 
-async def _count_head(client: httpx.AsyncClient, path: str, **params) -> tuple[int, str | None]:
-    response= await _get(client, path, per_page=1, **params)
+async def _count_head(client: httpx.AsyncClient, path: str, why: str= "", **params) -> tuple[int, str | None]:
+    response= await _get(client, path, why, per_page=1, **params)
     items= response.json()
     head= items[0].get("sha") if items else None
     last= response.links.get("last")
@@ -95,12 +93,12 @@ async def _count_head(client: httpx.AsyncClient, path: str, **params) -> tuple[i
     return len(items), head
 
 
-async def _paginate(client: httpx.AsyncClient, path: str, max_pages: int, **params) -> list[dict]:
+async def _paginate(client: httpx.AsyncClient, path: str, max_pages: int, why: str= "", **params) -> list[dict]:
     items: list[dict]= []
     url, query= path, {"per_page": 100, **params}
     
     for _ in range(max_pages):
-        response= await _get(client, url, **query)
+        response= await _get(client, url, why, **query)
         items += response.json()
         next_page= response.links.get("next")
         if not next_page:
@@ -128,12 +126,12 @@ async def _optional(call):
 
 
 async def _branches(client: httpx.AsyncClient, base: str, default: str) -> dict:
-    response= await _get(client, f"{base}/branches", per_page=100)
+    response= await _get(client, f"{base}/branches", "Branch names and which ones are protected, first 100", per_page=100)
     items= response.json()
     more= bool(response.links.get("next"))
-    total= await _count(client, f"{base}/branches") if more else len(items)
+    total= await _count(client, f"{base}/branches", "Branch total, from the Link header") if more else len(items)
     if more:
-        protected= [b["name"] for b in await _paginate(client, f"{base}/branches", 1, protected="true")]
+        protected= [b["name"] for b in await _paginate(client, f"{base}/branches", 1, "Protected branches, first 100", protected="true")]
     else:
         protected= [b["name"] for b in items if b.get("protected")]
     return {
@@ -144,37 +142,14 @@ async def _branches(client: httpx.AsyncClient, base: str, default: str) -> dict:
     }
 
 
-async def _file_text(client: httpx.AsyncClient, base: str, path: str, ref: str) -> str | None:
-    data= (await _get(client, f"{base}/contents/{path}", ref=ref)).json()
-    if not isinstance(data, dict) or data.get("encoding")!= "base64":
-        return None
-    return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
-
-
-async def _code_owners(client: httpx.AsyncClient, base: str, sha: str | None) -> dict | None:
-    if not sha:
-        return None
-    tree= (await _get(client, f"{base}/git/trees/{sha}", recursive=1)).json()
-    if tree.get("truncated"):
-        return None
-    paths= [entry["path"] for entry in tree.get("tree") or [] if entry.get("type")== "blob"]
-    if len(paths) > MAX_TREE_FILES:
-        return None
-    present= set(paths)
-    location= next((path for path in CODEOWNERS_PATHS if path in present), None)
-    if location is None:
-        return {"file": None, "coverage": 0.0, "files_total": len(paths), "files_owned": 0}
-    text= await _file_text(client, base, location, sha)
-    if text is None:
-        return None
-    owned= await asyncio.to_thread(count_owned, paths, parse_codeowners(text))
-    return {"file": location, "coverage": round(owned / len(paths) * 100, 1) if paths else 0.0, "files_total": len(paths), "files_owned": owned}
-
-
 async def _merged_reviews(client: httpx.AsyncClient, owner: str, repo: str) -> list[dict] | None:
     if "Authorization" not in client.headers:
         return None
-    response= await client.post("/graphql", json={"query": REVIEWS_QUERY, "variables": {"owner": owner, "name": repo, "prs": REVIEW_PRS, "reviews": REVIEWS_PER_PR}})
+    response= await client.post(
+        "/graphql",
+        json={"query": REVIEWS_QUERY, "variables": {"owner": owner, "name": repo, "prs": REVIEW_PRS, "reviews": REVIEWS_PER_PR}},
+        extensions={"why": "Reviews on the last 50 merged pull requests, one GraphQL call"},
+    )
     if response.status_code== 401:
         raise GitHubError(401, "Token do GitHub inválido")
     if response.is_error:
@@ -194,7 +169,7 @@ def review_participation(prs: list[dict], login: str) -> float | None:
 
 
 async def _ci(client: httpx.AsyncClient, base: str, branch: str) -> dict | None:
-    response= await _get(client, f"{base}/actions/runs", branch=branch, status="completed", per_page=1)
+    response= await _get(client, f"{base}/actions/runs", "Latest completed CI run on the default branch", branch=branch, status="completed", per_page=1)
     runs= response.json().get("workflow_runs") or []
     if not runs:
         return None
@@ -205,6 +180,58 @@ async def _ci(client: httpx.AsyncClient, base: str, branch: str) -> dict | None:
         "passing": CI_PASSING.get(conclusion),
         "ran_at": runs[0].get("updated_at"),
     }
+
+
+def branch_rules(branch: str, detail: dict, rules: list[dict] | None) -> dict:
+    classic= detail.get("protection") or {}
+    hidden= bool(classic.get("enabled"))
+    by_type: dict[str, list[dict]]= {}
+    for rule in rules or []:
+        by_type.setdefault(rule["type"], []).append(rule.get("parameters") or {})
+
+    def enforced(kind: str) -> bool | None:
+        if kind in by_type:
+            return True
+        return None if rules is None or hidden else False
+
+    approvals= [p.get("required_approving_review_count", 0) for p in by_type.get("pull_request", [])]
+    checks= None
+    if rules is not None:
+        named= set((classic.get("required_status_checks") or {}).get("contexts") or [])
+        for params in by_type.get("required_status_checks", []):
+            named.update(c["context"] for c in params.get("required_status_checks") or [])
+        checks= sorted(named)
+    return {
+        "branch": branch,
+        "protected": bool(detail.get("protected")),
+        "pull_request_required": enforced("pull_request"),
+        "required_approvals": max(approvals) if approvals else None,
+        "required_checks": checks,
+        "force_push_blocked": enforced("non_fast_forward"),
+        "deletion_blocked": enforced("deletion"),
+    }
+
+
+async def _branch_rules(client: httpx.AsyncClient, base: str, branch: str) -> dict:
+    path= quote(branch, safe="/")
+    detail, rules= await asyncio.gather(
+        _get(client, f"{base}/branches/{path}", "Default branch detail: classic protection and required checks"),
+        _optional(_get(client, f"{base}/rules/branches/{path}", "Rulesets that apply to the default branch")),
+    )
+    return branch_rules(branch, detail.json(), rules.json() if rules is not None else None)
+
+
+def _recorder(trace: list[dict]):
+    async def record(response: httpx.Response) -> None:
+        request= response.request
+        trace.append({
+            "method": request.method,
+            "path": request.url.path,
+            "query": dict(request.url.params),
+            "status": response.status_code,
+            "why": request.extensions.get("why", ""),
+        })
+    return record
 
 
 def _committed(commit: dict) -> datetime:
@@ -278,35 +305,41 @@ async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict
     since_90= now - timedelta(days=90)
     since_30= now - timedelta(days=30)
     base= f"/repos/{owner}/{repo}"
+    trace: list[dict]= []
+    capped= MAX_COMMIT_PAGES * 100
 
-    async with httpx.AsyncClient(base_url=settings.github_api_url, headers=_headers(token), timeout=15, follow_redirects=True) as client:
-        info, total_head, commits_30d, commits_90d, open_prs, commit_sample, closed_prs= await asyncio.gather(
-            _get(client, base),
-            _count_head(client, f"{base}/commits"),
-            _count(client, f"{base}/commits", since=since_30.isoformat()),
-            _count(client, f"{base}/commits", since=since_90.isoformat()),
-            _or_none(_count(client, f"{base}/pulls", state="open")),
-            _paginate(client, f"{base}/commits", MAX_COMMIT_PAGES, since=since_90.isoformat()),
-            _or_none(_paginate(client, f"{base}/pulls", 1, state="closed", sort="updated", direction="desc")),
+    async with httpx.AsyncClient(base_url=settings.github_api_url, headers=_headers(token), timeout=15, follow_redirects=True, event_hooks={"response": [_recorder(trace)]}) as client:
+        info, total_head, open_prs, commit_sample, closed_prs= await asyncio.gather(
+            _get(client, base, "Repository info: license, stars, default branch, issues plus pull requests"),
+            _count_head(client, f"{base}/commits", "Total commits and the newest commit, from a one item page"),
+            _or_none(_count(client, f"{base}/pulls", "Open pull requests, from the Link header", state="open")),
+            _paginate(client, f"{base}/commits", MAX_COMMIT_PAGES, "Commits of the last 90 days, up to 5 pages of 100", since=since_90.isoformat()),
+            _or_none(_paginate(client, f"{base}/pulls", 1, "Last 100 closed pull requests, for merge times", state="closed", sort="updated", direction="desc")),
         )
 
         info= info.json()
         if info.get("private") and not token:
             raise GitHubError(404, "Repositório não encontrado ou privado")
         open_prs= open_prs or 0
+        prs_readable= closed_prs is not None
         closed_prs= closed_prs or []
         total_commits, head_sha= total_head
-        branches, ci, code_owners, merged_reviews= await asyncio.gather(
+        if len(commit_sample) >= capped:
+            commits_90d= await _count(client, f"{base}/commits", "Commits of the last 90 days, counted because the sample hit the cap", since=since_90.isoformat())
+        else:
+            commits_90d= len(commit_sample)
+        branches, ci, rules, merged_reviews= await asyncio.gather(
             _optional(_branches(client, base, info["default_branch"])),
             _optional(_ci(client, base, info["default_branch"])),
-            _optional(_code_owners(client, base, head_sha)),
+            _optional(_branch_rules(client, base, info["default_branch"])),
             _optional(_merged_reviews(client, owner, repo)),
         )
 
-
     contributors= contributor_ranking(commit_sample)
+    opened= Counter(((p.get("user") or {}).get("login") or "").lower() for p in closed_prs)
     for person in contributors:
         person["review_participation"]= review_participation(merged_reviews, person["login"]) if merged_reviews and person["login"] else None
+        person["prs_made"]= opened[person["login"].lower()] if prs_readable and person["login"] else None
 
     merge_hours= [
         (_dt(p["merged_at"]) - _dt(p["created_at"])).total_seconds() / 3600
@@ -316,7 +349,7 @@ async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict
 
     people= {_author(c) for c in commit_sample if not _is_bot(c)}
     bots= {_author(c) for c in commit_sample if _is_bot(c)}
-    truncated= len(commit_sample) >= MAX_COMMIT_PAGES * 100
+    truncated= len(commit_sample) >= capped
     window_start= min(_dt(c["commit"]["committer"]["date"]) for c in commit_sample) if truncated else since_90
 
     return {
@@ -339,9 +372,10 @@ async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict
         "recent_prs": recent_prs(closed_prs),
         "contributors": contributors,
         "reviews_sampled": len(merged_reviews or []),
-        "code_owners": code_owners,
+        "branch_rules": rules,
+        "requests": trace,
         "raw_metrics": {
-            "commits_last_30d": commits_30d,
+            "commits_last_30d": sum(1 for c in commit_sample if _committed(c) >= since_30),
             "commits_last_90d": commits_90d,
             "commits_per_week_90d": round(commits_90d / (90 / 7), 1),
             "open_prs": open_prs,

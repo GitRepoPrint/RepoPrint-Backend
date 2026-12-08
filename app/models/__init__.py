@@ -1,5 +1,5 @@
+from app.models.analysis import ActivityMetrics, AnalysisRun, AnalysisStage, DfdGraph, ThreatFinding
 from app.linddun.models import LinddunFalsePositive
-from app.models.analysis import ActivityMetrics, AnalysisRun, DfdGraph, ThreatFinding
 from app.models.audit import AuditLog
 from app.models.chat import ChatConversation, ChatMessage
 from app.models.feedback import FalsePositiveFeedback
@@ -10,6 +10,7 @@ from app.stride.models import StrideFalsePositive
 __all__= [
     "ActivityMetrics",
     "AnalysisRun",
+    "AnalysisStage",
     "AuditLog",
     "ChatConversation",
     "ChatMessage",

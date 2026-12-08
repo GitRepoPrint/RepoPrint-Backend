@@ -30,12 +30,79 @@ async def test_counts_come_from_the_github_totals(install):
     data= await fetch_activity("o", "r")
 
     assert data["total_commits"]== 1200
-    assert data["raw_metrics"]["commits_last_30d"]== 40
-    assert data["raw_metrics"]["commits_last_90d"]== 300
-    assert data["raw_metrics"]["commits_per_week_90d"]== 23.3
+    assert data["raw_metrics"]["commits_last_90d"]== 5
+    assert data["raw_metrics"]["commits_per_week_90d"]== 0.4
     assert data["raw_metrics"]["open_prs"]== 3
     assert data["open_issues"]== 7
     assert data["default_branch"]== "main"
+
+
+async def test_thirty_day_count_is_read_from_the_sample_without_a_request(install):
+    sample= [commit("ana", NOW - timedelta(days=d)) for d in (1, 10, 29, 31, 60, 89)]
+    fake= install(FakeGitHub(sample=sample))
+
+    data= await fetch_activity("o", "r")
+
+    assert data["raw_metrics"]["commits_last_30d"]== 3
+    assert since_counts(fake)== []
+
+
+def since_counts(fake):
+    return [c for c in fake.calls if c.url.path.endswith("/commits") and c.url.params.get("per_page")== "1" and "since" in c.url.params]
+
+
+async def test_ninety_day_count_is_the_sample_size_without_an_extra_request(install):
+    fake= install(FakeGitHub(sample=recent_sample(), last_90d=999))
+
+    data= await fetch_activity("o", "r")
+
+    assert data["raw_metrics"]["commits_last_90d"]== 5
+    assert since_counts(fake)== []
+
+
+@pytest.mark.parametrize(("size", "asked"), [(499, False), (500, True)])
+async def test_ninety_day_count_is_asked_for_only_when_the_sample_hits_the_cap(install, size, asked):
+    sample= [commit(f"user{i % 7}", NOW - timedelta(minutes=i)) for i in range(size)]
+    fake= install(FakeGitHub(sample=sample, last_90d=812))
+
+    data= await fetch_activity("o", "r")
+
+    assert len(since_counts(fake))== (1 if asked else 0)
+    assert data["raw_metrics"]["commits_last_90d"]== (812 if asked else size)
+
+
+async def test_a_sample_beyond_the_cap_still_asks_for_the_exact_count(install):
+    sample= [commit("ana", NOW - timedelta(minutes=i)) for i in range(640)]
+    fake= install(FakeGitHub(sample=sample, last_90d=640))
+
+    data= await fetch_activity("o", "r")
+
+    assert data["contributors_window"]["commits_read"]== 500
+    assert len(since_counts(fake))== 1
+    assert data["raw_metrics"]["commits_last_90d"]== 640
+
+
+async def test_every_request_made_is_recorded_with_a_reason(install):
+    fake= install(FakeGitHub(sample=recent_sample(), closed=[pull(2)], reviews=[]))
+
+    data= await fetch_activity("o", "r", "secret-token")
+
+    trace= data["requests"]
+    assert len(trace)== len(fake.calls)
+    assert all(entry["why"] and entry["status"]== 200 for entry in trace)
+    assert {entry["method"] for entry in trace}== {"GET", "POST"}
+    assert any(entry["path"]== "/graphql" for entry in trace)
+    assert "secret-token" not in str(trace)
+
+
+async def test_the_trace_reaches_the_endpoint(install, signed_in):
+    install(FakeGitHub(sample=recent_sample()))
+
+    body= TestClient(app).get("/github/activity", params={"url": "https://github.com/o/r"}).json()
+
+    assert body["requests"]
+    assert {"method", "path", "query", "status", "why"} <= body["requests"][0].keys()
+    assert "code_owners" not in body
 
 
 async def test_active_contributors_leave_bots_out(install):
