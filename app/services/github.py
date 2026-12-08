@@ -42,6 +42,12 @@ def parse_repo_url(url: str) -> tuple[str, str]:
     return match.group(1), match.group(2)
 
 
+def canonical_repo_url(repository: str) -> str:
+    """O repositório sempre escrito da mesma forma, como em `repositories.url`: aceita "owner/repo" ou um URL do GitHub."""
+    owner, repo= parse_repo_url(repository if "://" in repository else f"https://github.com/{repository}")
+    return f"https://github.com/{owner}/{repo}".lower()
+
+
 def _headers(token: str | None= None) -> dict:
     headers= {
         "Accept": "application/vnd.github+json",

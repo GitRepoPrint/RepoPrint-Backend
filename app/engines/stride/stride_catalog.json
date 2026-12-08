@@ -105,26 +105,6 @@
       "default_confidence": "High"
     },
     {
-      "id": "STRIDE-S-02",
-      "category": "Spoofing",
-      "stride_letter": "S",
-      "applies_to": "data_flow",
-      "severity": "High",
-      "title": "Missing Mutual Authentication on Data Flow",
-      "description": "The communication channel does not authenticate the origin of the data flow, enabling man-in-the-middle spoofing attacks.",
-      "conditions": {
-        "authenticates_source": false
-      },
-      "mitigation": "Implement mutual TLS (mTLS) or signed request tokens to authenticate the source component.",
-      "references": [
-        "OWASP pytm CR01",
-        "CWE-290",
-        "CAPEC-115"
-      ],
-      "finding_type": "architectural_hardening",
-      "default_confidence": "Medium"
-    },
-    {
       "id": "STRIDE-S-03",
       "category": "Spoofing",
       "stride_letter": "S",
@@ -266,26 +246,6 @@
       "default_confidence": "Medium"
     },
     {
-      "id": "STRIDE-T-04",
-      "category": "Tampering",
-      "stride_letter": "T",
-      "applies_to": "data_store",
-      "severity": "High",
-      "title": "Unauthorized Datastore Modification",
-      "description": "The datastore does not enforce strict access control or integrity verification on write operations, risking record tampering.",
-      "conditions": {
-        "enforces_access_control": false
-      },
-      "mitigation": "Configure strict database permissions, access control lists (ACLs), and row-level security.",
-      "references": [
-        "OWASP pytm DS02",
-        "CWE-284",
-        "CAPEC-1"
-      ],
-      "finding_type": "architectural_hardening",
-      "default_confidence": "Medium"
-    },
-    {
       "id": "STRIDE-T-05",
       "category": "Tampering",
       "stride_letter": "T",
@@ -362,25 +322,6 @@
         "OWASP pytm AC03",
         "CWE-778",
         "CAPEC-93"
-      ],
-      "finding_type": "architectural_hardening",
-      "default_confidence": "Medium"
-    },
-    {
-      "id": "STRIDE-R-02",
-      "category": "Repudiation",
-      "stride_letter": "R",
-      "applies_to": "data_store",
-      "severity": "Medium",
-      "title": "Mutable or Tamperable Audit Log Storage",
-      "description": "Logs or audit stores can be modified or deleted by privileged or compromised processes, undermining accountability.",
-      "conditions": {
-        "is_tamper_evident": false
-      },
-      "mitigation": "Send logs to write-once-read-many (WORM) storage, centralized append-only log services, or use cryptographic log chaining.",
-      "references": [
-        "CWE-779",
-        "CAPEC-81"
       ],
       "finding_type": "architectural_hardening",
       "default_confidence": "Medium"
@@ -606,64 +547,6 @@
         "OWASP pytm DO02",
         "CWE-400",
         "CAPEC-130"
-      ],
-      "finding_type": "architectural_hardening",
-      "default_confidence": "Medium"
-    },
-    {
-      "id": "STRIDE-D-03",
-      "category": "Denial of Service",
-      "stride_letter": "D",
-      "applies_to": "data_store",
-      "severity": "Medium",
-      "title": "Datastore Capacity Exhaustion",
-      "description": "Datastores without data retention limits or volume quotas can be exhausted by continuous writes, crashing dependent applications.",
-      "conditions": {
-        "enforces_quota_limits": false
-      },
-      "mitigation": "Set disk quotas, automated retention policies, and monitoring alerts for storage capacity.",
-      "references": [
-        "OWASP pytm DO03",
-        "CWE-400"
-      ],
-      "finding_type": "architectural_hardening",
-      "default_confidence": "Low"
-    },
-    {
-      "id": "STRIDE-D-04",
-      "category": "Denial of Service",
-      "stride_letter": "D",
-      "applies_to": "data_store",
-      "severity": "High",
-      "title": "Datastore Unavailability and Data Loss from Missing Backups",
-      "description": "Datastore lacks automated backups and multi-region replication, leading to permanent denial of service and data loss during hardware failure or ransomware.",
-      "conditions": {
-        "has_backup_and_replication": false
-      },
-      "mitigation": "Enable automated daily snapshots, point-in-time recovery (PITR), and cross-region replication for persistent data stores.",
-      "references": [
-        "OWASP pytm DS01",
-        "CWE-400"
-      ],
-      "finding_type": "architectural_hardening",
-      "default_confidence": "Medium"
-    },
-    {
-      "id": "STRIDE-E-01",
-      "category": "Elevation of Privilege",
-      "stride_letter": "E",
-      "applies_to": "process",
-      "severity": "Critical",
-      "title": "Missing Principle of Least Privilege (PoLP)",
-      "description": "Process executes with elevated operating system or cluster privileges, allowing an attacker who breaches it to compromise the entire host.",
-      "conditions": {
-        "runs_as_least_privilege": false
-      },
-      "mitigation": "Run processes as dedicated unprivileged system users, drop root capabilities, and apply container security profiles.",
-      "references": [
-        "OWASP pytm AC01",
-        "CWE-250",
-        "CAPEC-122"
       ],
       "finding_type": "architectural_hardening",
       "default_confidence": "Medium"

@@ -1,4 +1,4 @@
-"""Testes dos endpoints da API STRIDE (/stride e /stride/analyze)."""
+"""Tests for STRIDE API endpoints (/stride and /stride/analyze)."""
 from datetime import datetime
 from fastapi.testclient import TestClient
 import pytest
@@ -52,6 +52,8 @@ def sample_dfd():
 
 
 def test_post_stride_analyze_endpoint(client, sample_dfd):
+    from app.schemas.stride import StrideReport
+
     response = client.post("/stride/analyze", json=sample_dfd)
     assert response.status_code == 200
     data = response.json()
@@ -62,6 +64,17 @@ def test_post_stride_analyze_endpoint(client, sample_dfd):
     assert "actionable_vulnerabilities" in data
     assert "architectural_recommendations" in data
     assert "stride_matrix" in data
+
+    report = StrideReport(**data)
+    assert len(data["findings"]) == report.total_findings
+    for finding in data["findings"]:
+        assert finding["base_severity"] in {"Critical", "High", "Medium", "Low"}
+        assert finding["exposure_level"] in {"High", "Medium", "Low"}
+        assert isinstance(finding["risk_rationale"], str)
+        assert finding["risk_rationale"] != ""
+        assert f"Base: {finding['base_severity']}" in finding["risk_rationale"]
+        assert f"Exposure: {finding['exposure_level']}" in finding["risk_rationale"]
+        assert f"-> {finding['severity']}" in finding["risk_rationale"]
 
 
 def test_post_stride_analyze_with_nodes_edges(client):
@@ -87,6 +100,7 @@ def test_post_stride_analyze_with_nodes_edges(client):
 def test_get_stride_invalid_url(client):
     response = client.get("/stride?url=invalid-url")
     assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid URL"
 
 
 def test_get_stride_with_cached_dfd(client):
@@ -116,3 +130,47 @@ def test_get_stride_with_cached_dfd(client):
     assert data["repository"] == "test-org/test-repo"
     assert "total_findings" in data
     assert "findings" in data
+
+
+def test_get_stride_rate_limit(client, monkeypatch):
+    monkeypatch.setattr(client.app.state.guard.limiter, "check", lambda cid: 5.0)
+    response = client.get("/stride?url=https://github.com/test-org/rate-limit-repo")
+    assert response.status_code == 429
+    assert response.json()["detail"] == "Too many requests: please try again later"
+
+
+def test_get_stride_server_busy(client, monkeypatch):
+    monkeypatch.setattr(client.app.state.guard.limiter, "check", lambda cid: 0.0)
+
+    async def mock_lease():
+        return None
+
+    monkeypatch.setattr(client.app.state.guard, "lease", mock_lease)
+    response = client.get("/stride?url=https://github.com/test-org/busy-repo")
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Server busy: please try again later"
+
+
+def test_get_stride_github_error_translated(client, monkeypatch):
+    from app.services.github import GitHubError
+
+    async def mock_fail(*args, **kwargs):
+        raise GitHubError(404, "Repositório não encontrado ou privado")
+
+    monkeypatch.setattr("app.routers.stride._analyse_repository", mock_fail)
+    response = client.get("/stride?url=https://github.com/test-org/nonexistent")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Repository not found or private"
+
+
+def test_get_stride_http_error(client, monkeypatch):
+    import httpx
+
+    async def mock_fail(*args, **kwargs):
+        raise httpx.ConnectError("Network failure")
+
+    monkeypatch.setattr("app.routers.stride._analyse_repository", mock_fail)
+    response = client.get("/stride?url=https://github.com/test-org/network-error")
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Failed to contact GitHub"
+

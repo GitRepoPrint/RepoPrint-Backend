@@ -1,0 +1,347 @@
+{
+  "schema_version": "1",
+  "repository": {
+    "owner": "dockersamples",
+    "repo": "example-voting-app",
+    "ref": null
+  },
+  "level": "overview",
+  "nodes": [
+    {
+      "id": "process:vote",
+      "kind": "process",
+      "name": "vote",
+      "technology": null,
+      "tags": [],
+      "path": "vote",
+      "provenance": {
+        "source": "config",
+        "confidence": "high",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 6,
+            "note": "service 'vote'"
+          }
+        ]
+      },
+      "extra": {
+        "image": "dockersamples/examplevotingapp_vote",
+        "ports": [
+          8080
+        ],
+        "expose": [
+          80
+        ]
+      }
+    },
+    {
+      "id": "process:result",
+      "kind": "process",
+      "name": "result",
+      "technology": null,
+      "tags": [],
+      "path": "result",
+      "provenance": {
+        "source": "config",
+        "confidence": "high",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 27,
+            "note": "service 'result'"
+          }
+        ]
+      },
+      "extra": {
+        "image": "dockersamples/examplevotingapp_result",
+        "ports": [
+          8081,
+          9229
+        ],
+        "expose": [
+          80
+        ]
+      }
+    },
+    {
+      "id": "process:worker",
+      "kind": "process",
+      "name": "worker",
+      "technology": null,
+      "tags": [],
+      "path": "worker",
+      "provenance": {
+        "source": "config",
+        "confidence": "high",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 43,
+            "note": "service 'worker'"
+          }
+        ]
+      },
+      "extra": {
+        "image": "dockersamples/examplevotingapp_worker"
+      }
+    },
+    {
+      "id": "process:seed-data",
+      "kind": "process",
+      "name": "seed",
+      "technology": null,
+      "tags": [],
+      "path": "seed-data",
+      "provenance": {
+        "source": "config",
+        "confidence": "high",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 81,
+            "note": "service 'seed'"
+          }
+        ]
+      },
+      "extra": {}
+    },
+    {
+      "id": "data_store:redis",
+      "kind": "data_store",
+      "name": "redis",
+      "technology": "redis",
+      "tags": [],
+      "provenance": {
+        "source": "config",
+        "confidence": "high",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 54,
+            "note": "service 'redis'"
+          },
+          {
+            "note": "heuristic: image name 'redis:alpine'"
+          },
+          {
+            "file": "vote/requirements.txt",
+            "line": 2,
+            "note": "dependency Redis"
+          }
+        ]
+      },
+      "extra": {
+        "composeService": "redis"
+      }
+    },
+    {
+      "id": "data_store:db",
+      "kind": "data_store",
+      "name": "db",
+      "technology": "postgresql",
+      "tags": [],
+      "provenance": {
+        "source": "config",
+        "confidence": "high",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 64,
+            "note": "service 'db'"
+          },
+          {
+            "note": "heuristic: image name 'postgres:15-alpine'"
+          }
+        ]
+      },
+      "extra": {
+        "composeService": "db"
+      }
+    },
+    {
+      "id": "external_entity:client",
+      "kind": "external_entity",
+      "name": "User / Client",
+      "tags": [
+        "client"
+      ],
+      "provenance": {
+        "source": "config",
+        "confidence": "medium",
+        "evidence": [
+          {
+            "note": "inferred from web frameworks and published ports"
+          }
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "process:vote->data_store:redis:reads/writes",
+      "source": "process:vote",
+      "target": "data_store:redis",
+      "label": "reads/writes",
+      "protocol": null,
+      "provenance": {
+        "source": "config",
+        "confidence": "medium",
+        "evidence": [
+          {
+            "file": "vote/requirements.txt",
+            "line": 2,
+            "note": "dependency Redis"
+          },
+          {
+            "file": "docker-compose.yml",
+            "line": 6,
+            "note": "depends_on redis"
+          }
+        ]
+      }
+    },
+    {
+      "id": "process:result->data_store:db:reads/writes",
+      "source": "process:result",
+      "target": "data_store:db",
+      "label": "reads/writes",
+      "protocol": null,
+      "provenance": {
+        "source": "config",
+        "confidence": "medium",
+        "evidence": [
+          {
+            "file": "result/package.json",
+            "line": 16,
+            "note": "dependency pg"
+          },
+          {
+            "file": "docker-compose.yml",
+            "line": 27,
+            "note": "depends_on db"
+          }
+        ]
+      }
+    },
+    {
+      "id": "process:worker->data_store:redis:reads/writes",
+      "source": "process:worker",
+      "target": "data_store:redis",
+      "label": "reads/writes",
+      "protocol": null,
+      "provenance": {
+        "source": "config",
+        "confidence": "medium",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 43,
+            "note": "depends_on redis"
+          }
+        ]
+      }
+    },
+    {
+      "id": "process:worker->data_store:db:reads/writes",
+      "source": "process:worker",
+      "target": "data_store:db",
+      "label": "reads/writes",
+      "protocol": null,
+      "provenance": {
+        "source": "config",
+        "confidence": "medium",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 43,
+            "note": "depends_on db"
+          }
+        ]
+      }
+    },
+    {
+      "id": "process:seed-data->process:vote:depends on",
+      "source": "process:seed-data",
+      "target": "process:vote",
+      "label": "depends on",
+      "protocol": null,
+      "provenance": {
+        "source": "config",
+        "confidence": "medium",
+        "evidence": [
+          {
+            "file": "docker-compose.yml",
+            "line": 81,
+            "note": "depends_on vote"
+          }
+        ]
+      }
+    },
+    {
+      "id": "external_entity:client->process:vote:HTTP requests",
+      "source": "external_entity:client",
+      "target": "process:vote",
+      "label": "HTTP requests",
+      "protocol": null,
+      "provenance": {
+        "source": "config",
+        "confidence": "medium",
+        "evidence": [
+          {
+            "file": "vote/requirements.txt",
+            "line": 1,
+            "note": "dependency Flask"
+          },
+          {
+            "file": "docker-compose.yml",
+            "line": 6,
+            "note": "published port 8080"
+          }
+        ]
+      }
+    },
+    {
+      "id": "external_entity:client->process:result:HTTP requests",
+      "source": "external_entity:client",
+      "target": "process:result",
+      "label": "HTTP requests",
+      "protocol": null,
+      "provenance": {
+        "source": "config",
+        "confidence": "medium",
+        "evidence": [
+          {
+            "file": "result/package.json",
+            "line": 14,
+            "note": "dependency express"
+          },
+          {
+            "file": "docker-compose.yml",
+            "line": 27,
+            "note": "published port 8081"
+          },
+          {
+            "file": "docker-compose.yml",
+            "line": 27,
+            "note": "published port 9229"
+          }
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "producer": "browser-overview",
+    "generated_at": "2026-11-14T12:00:00Z",
+    "inputs": [
+      "docker-compose.yml",
+      "docker-compose.images.yml",
+      "result/Dockerfile",
+      "seed-data/Dockerfile",
+      "vote/Dockerfile",
+      "worker/Dockerfile",
+      "result/package.json",
+      "vote/requirements.txt"
+    ]
+  }
+}

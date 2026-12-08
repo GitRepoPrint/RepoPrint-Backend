@@ -1,4 +1,4 @@
-"""Endpoints da API para análise de ameaças de segurança com STRIDE."""
+"""API endpoints for STRIDE security threat analysis."""
 from typing import Any, Dict, Literal, Union
 
 import httpx
@@ -12,25 +12,43 @@ from app.services.github import GitHubError, parse_repo_url
 
 router = APIRouter(prefix="/stride", tags=["stride"])
 
+_GITHUB_ERROR_MESSAGES_EN = {
+    "URL não é válido": "Invalid URL",
+    "Token do GitHub inválido": "Invalid GitHub token",
+    "Repositório não encontrado ou privado": "Repository not found or private",
+    "Repositório demasiado grande": "Repository too large",
+    "Repositório vazio": "Empty repository",
+    "Rate limit do GitHub excedido": "GitHub rate limit exceeded",
+    "Falha ao contactar o GitHub": "Failed to contact GitHub",
+}
+
+
+def _to_english_error(message: str) -> str:
+    if message in _GITHUB_ERROR_MESSAGES_EN:
+        return _GITHUB_ERROR_MESSAGES_EN[message]
+    if message.startswith("GitHub respondeu "):
+        return f"GitHub responded with {message[len('GitHub respondeu '):]}"
+    return message
+
 
 @router.get("", response_model=StrideReport)
 async def analyze_repository_stride(
     request: Request,
-    url: str = Query(..., description="URL do repositório GitHub público"),
-    group_by: Literal["directory", "file"] = Query("directory", description="Granularidade dos processos"),
+    url: str = Query(..., description="Public GitHub repository URL"),
+    group_by: Literal["directory", "file"] = Query("directory", description="Granularity of processes"),
 ):
-    """Gera o DFD do repositório GitHub e corre a análise de ameaças STRIDE."""
+    """Generate repository DFD from GitHub and run STRIDE threat analysis."""
     guard = request.app.state.guard
     try:
         owner, repo = parse_repo_url(url)
     except GitHubError as e:
-        raise HTTPException(status_code=e.status, detail=e.message)
+        raise HTTPException(status_code=e.status, detail=_to_english_error(e.message))
 
     key = (owner.lower(), repo.lower(), group_by)
     cached_dfd = guard.cache.get(key)
     engine = StrideEngine()
 
-    # Se o DFD já estiver em cache, reaproveita diretamente sem novo download
+    # If DFD is already cached, reuse directly without redownloading
     if cached_dfd is not None:
         return engine.analyze(cached_dfd)
 
@@ -43,7 +61,7 @@ async def analyze_repository_stride(
     if wait > 0:
         raise HTTPException(
             status_code=429,
-            detail="Demasiados pedidos: tente mais tarde",
+            detail="Too many requests: please try again later",
             headers={"Retry-After": str(int(wait) + 1)},
         )
 
@@ -51,7 +69,7 @@ async def analyze_repository_stride(
     if lease is None:
         raise HTTPException(
             status_code=503,
-            detail="Servidor ocupado: tente mais tarde",
+            detail="Server busy: please try again later",
             headers={"Retry-After": "10"},
         )
 
@@ -60,16 +78,16 @@ async def analyze_repository_stride(
         guard.cache.set(key, dfd_graph)
         return engine.analyze(dfd_graph)
     except GitHubError as e:
-        raise HTTPException(status_code=e.status, detail=e.message)
+        raise HTTPException(status_code=e.status, detail=_to_english_error(e.message))
     except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail="Falha ao contactar o GitHub")
+        raise HTTPException(status_code=502, detail="Failed to contact GitHub")
     finally:
         lease.release()
 
 
 @router.post("/analyze", response_model=StrideReport)
 async def analyze_custom_dfd(dfd: Union[DfdGraph, Dict[str, Any]]):
-    """Analisa diretamente um grafo DFD fornecido no corpo do pedido (JSON)."""
+    """Directly analyze a DFD graph provided in the request body (JSON)."""
     if isinstance(dfd, DfdGraph):
         dfd_dict = dfd.model_dump(mode="json")
     else:

@@ -3,22 +3,6 @@
 from app.engines.stride.defensive_stride_engine import StrideEngine
 
 
-def test_engine_initialization():
-    engine = StrideEngine()
-    assert len(engine.rules) >= 15
-    assert set(engine.categories.keys()) == {
-        "Spoofing",
-        "Tampering",
-        "Repudiation",
-        "Information Disclosure",
-        "Denial of Service",
-        "Elevation of Privilege",
-    }
-    assert "process" in engine.stride_per_element
-    assert "data_flow" in engine.stride_per_element
-    assert "data_store" in engine.stride_per_element
-
-
 def test_defensive_assumptions_on_empty_process():
     engine = StrideEngine()
     # A process with zero security properties defined
@@ -118,11 +102,10 @@ def test_defensive_assumptions_on_dataflow():
     threat_ids = [f["threat_id"] for f in findings]
 
     # Must fire Information Disclosure (STRIDE-I-01 & STRIDE-I-03), Tampering (STRIDE-T-01),
-    # Spoofing (STRIDE-S-02) and DoS timeout (STRIDE-D-02)
+    # and DoS timeout (STRIDE-D-02)
     assert "STRIDE-I-01" in threat_ids
     assert "STRIDE-I-03" in threat_ids
     assert "STRIDE-T-01" in threat_ids
-    assert "STRIDE-S-02" in threat_ids
     assert "STRIDE-D-02" in threat_ids
 
 
@@ -481,47 +464,6 @@ def test_ssrf_and_error_handling_information_disclosure():
     assert "STRIDE-S-05" not in hardened_threats
 
 
-def test_datastore_backup_and_resilience_dos():
-    """Verify that missing backups trigger STRIDE-D-04 independently of disk quotas."""
-    engine = StrideEngine()
-    dfd = {
-        "repository": "test/backup-resilience",
-        "elements": [
-            {
-                "id": "ds_no_backup",
-                "type": "data_store",
-                "name": "Production DB without Backup",
-                "properties": {
-                    "enforces_quota_limits": True,  # Quotas OK
-                    "has_backup_and_replication": False,  # Missing backup
-                },
-            },
-            {
-                "id": "ds_with_backup",
-                "type": "data_store",
-                "name": "Disaster Recoverable DB",
-                "properties": {
-                    "enforces_quota_limits": True,
-                    "has_backup_and_replication": True,
-                },
-            },
-        ],
-        "data_flows": [],
-    }
-
-    result = engine.analyze(dfd)
-    findings = result["findings"]
-
-    no_backup_threats = [f["threat_id"] for f in findings if f["component_id"] == "ds_no_backup"]
-    assert "STRIDE-D-03" not in no_backup_threats  # Quota is OK, so D-03 doesn't fire
-    assert "STRIDE-D-04" in no_backup_threats      # Missing backup fires D-04
-    d04_finding = next(f for f in findings if f["component_id"] == "ds_no_backup" and f["threat_id"] == "STRIDE-D-04")
-    assert d04_finding["severity"] == "High"
-
-    with_backup_threats = [f["threat_id"] for f in findings if f["component_id"] == "ds_with_backup"]
-    assert "STRIDE-D-04" not in with_backup_threats
-
-
 def test_catalog_schema_and_rules_integrity():
     """Verify that all rules in the catalog adhere strictly to schema and semantic consistency."""
     engine = StrideEngine()
@@ -529,7 +471,7 @@ def test_catalog_schema_and_rules_integrity():
     valid_severities = {"Critical", "High", "Medium", "Low"}
     valid_element_types = {"process", "data_store", "data_flow", "external_entity"}
 
-    assert len(engine.rules) >= 34, f"Expected at least 34 rules, found {len(engine.rules)}"
+    assert len(engine.rules) >= 28, f"Expected at least 28 rules, found {len(engine.rules)}"
 
     seen_ids = set()
     for rule in engine.rules:
@@ -881,9 +823,8 @@ def test_action1_embedded_sqlite_exempt_from_cluster_backup_replication():
     # Cloud cluster replication / volume quotas should NOT fire on embedded SQLite
     assert "STRIDE-D-04" not in threat_ids
     assert "STRIDE-D-03" not in threat_ids
-    # Storage encryption at rest (STRIDE-I-02) and unauthorized modification (STRIDE-T-04) still fire
+    # Storage encryption at rest (STRIDE-I-02) still fires
     assert "STRIDE-I-02" in threat_ids
-    assert "STRIDE-T-04" in threat_ids
 
 
 def test_action1_anonymous_browser_client_exempt_from_mtls():
@@ -944,9 +885,9 @@ def test_action2_triage_vulnerabilities_vs_recommendations():
     assert "STRIDE-S-01" in actionable_ids  # Unauthenticated API
     assert "STRIDE-T-02" in actionable_ids  # Input injection
 
-    # Check recommendations contains hardening guidelines (e.g. STRIDE-E-01 PoLP, STRIDE-R-01 Logging)
+    # Check recommendations contains hardening guidelines (e.g. STRIDE-E-02 RBAC, STRIDE-R-01 Logging)
     rec_ids = [f["threat_id"] for f in result["architectural_recommendations"]]
-    assert "STRIDE-E-01" in rec_ids
+    assert "STRIDE-E-02" in rec_ids
     assert "STRIDE-R-01" in rec_ids
 
 
@@ -1156,6 +1097,321 @@ def test_action3_passive_library_docstring_urls_exempt():
     result = engine.analyze(dfd)
     doc_threats = [f["threat_id"] for f in result["findings"] if f.get("component_id") == "flow_doc"]
     assert len(doc_threats) == 0
+
+
+def test_contextual_risk_high_exposure_elevation():
+    """Verify High exposure elevates Medium-base-severity rules to High on perimeter components and flows."""
+    engine = StrideEngine()
+
+    # 1. Process connected to external_entity + flow touching external_entity
+    dfd_external = {
+        "repository": "test/high-exposure-external",
+        "nodes": [
+            {"id": "external_entity:client", "kind": "external_entity", "name": "External Client"},
+            {"id": "process:backend", "kind": "process", "name": "Backend Service"},
+        ],
+        "edges": [
+            {
+                "id": "flow_ext",
+                "source": "external_entity:client",
+                "target": "process:backend",
+                "label": "HTTP request",
+                "protocol": "HTTP",
+                "is_encrypted": False,
+                "defines_timeout": False,
+            }
+        ],
+    }
+    res_ext = engine.analyze(dfd_external)
+    by_comp_rule = {(f["component_id"], f["threat_id"]): f for f in res_ext["findings"]}
+
+    for key in [
+        ("process:backend", "STRIDE-R-01"),
+        ("process:backend", "STRIDE-I-05"),
+        ("flow_ext", "STRIDE-D-02"),
+    ]:
+        finding = by_comp_rule[key]
+        assert finding["base_severity"] == "Medium"
+        assert finding["exposure_level"] == "High"
+        assert finding["severity"] == "High"
+        assert finding["risk_rationale"]
+
+    # 2. Process with is_public=True (even without flows)
+    dfd_public = {
+        "repository": "test/high-exposure-public",
+        "elements": [
+            {
+                "id": "proc_public",
+                "type": "process",
+                "name": "Public Worker",
+                "properties": {
+                    "is_public": True,
+                    "generates_audit_logs": False,
+                    "masks_error_details": False,
+                },
+            }
+        ],
+        "data_flows": [],
+    }
+    res_public = engine.analyze(dfd_public)
+    public_by_id = {f["threat_id"]: f for f in res_public["findings"]}
+    for rid in ("STRIDE-R-01", "STRIDE-I-05"):
+        assert public_by_id[rid]["base_severity"] == "Medium"
+        assert public_by_id[rid]["exposure_level"] == "High"
+        assert public_by_id[rid]["severity"] == "High"
+        assert public_by_id[rid]["risk_rationale"]
+
+    # 3. Internal flow with crosses_trust_boundary=True elevates both flow and connected processes
+    dfd_boundary = {
+        "repository": "test/high-exposure-boundary",
+        "elements": [
+            {"id": "proc_edge", "type": "process", "name": "Edge Router"},
+            {"id": "proc_core", "type": "process", "name": "Core Processor"},
+        ],
+        "data_flows": [
+            {
+                "id": "flow_boundary",
+                "name": "BoundaryRPC",
+                "source": "proc_edge",
+                "target": "proc_core",
+                "protocol": "TCP",
+                "crosses_trust_boundary": True,
+                "defines_timeout": False,
+            }
+        ],
+    }
+    res_boundary = engine.analyze(dfd_boundary)
+    boundary_by_comp_rule = {(f["component_id"], f["threat_id"]): f for f in res_boundary["findings"]}
+    for key in [
+        ("flow_boundary", "STRIDE-D-02"),
+        ("proc_core", "STRIDE-R-01"),
+        ("proc_edge", "STRIDE-I-05"),
+    ]:
+        finding = boundary_by_comp_rule[key]
+        assert finding["base_severity"] == "Medium"
+        assert finding["exposure_level"] == "High"
+        assert finding["severity"] == "High"
+        assert finding["risk_rationale"]
+
+
+def test_contextual_risk_low_exposure_downgrade():
+    """Verify Low exposure downgrades Critical->High, High->Medium, Medium->Low in internal connected DFDs."""
+    engine = StrideEngine()
+    dfd = {
+        "repository": "test/low-exposure",
+        "elements": [
+            {
+                "id": "proc_worker",
+                "type": "process",
+                "name": "Internal Worker",
+                "properties": {
+                    "provides_authentication": False,
+                    "runs_as_least_privilege": False,
+                    "enforces_authorization": False,
+                    "generates_audit_logs": False,
+                    "masks_error_details": False,
+                },
+            },
+            {
+                "id": "proc_helper",
+                "type": "process",
+                "name": "Internal Helper",
+                "properties": {
+                    "generates_audit_logs": False,
+                },
+            },
+        ],
+        "data_flows": [
+            {
+                "id": "flow_internal",
+                "name": "InternalPipe",
+                "source": "proc_worker",
+                "target": "proc_helper",
+                "properties": {
+                    "is_encrypted": False,
+                    "defines_timeout": False,
+                    "crosses_trust_boundary": False,
+                },
+            }
+        ],
+    }
+    result = engine.analyze(dfd)
+    by_comp_rule = {(f["component_id"], f["threat_id"]): f for f in result["findings"]}
+
+    expected_downgrades = [
+        ("proc_worker", "STRIDE-S-01", "Critical", "High"),
+        ("proc_worker", "STRIDE-E-02", "High", "Medium"),
+        ("proc_worker", "STRIDE-R-01", "Medium", "Low"),
+        ("proc_worker", "STRIDE-I-05", "Medium", "Low"),
+        ("flow_internal", "STRIDE-T-01", "High", "Medium"),
+        ("flow_internal", "STRIDE-D-02", "Medium", "Low"),
+    ]
+    for comp_id, threat_id, expected_base, expected_final in expected_downgrades:
+        finding = by_comp_rule[(comp_id, threat_id)]
+        assert finding["exposure_level"] == "Low"
+        assert finding["base_severity"] == expected_base
+        assert finding["severity"] == expected_final
+
+
+def test_contextual_risk_medium_exposure_baseline():
+    """Verify isolated components and internal network flows maintain Medium baseline exposure."""
+    engine = StrideEngine()
+
+    # 1. Isolated component (no flows in DFD, no public/HTTP flags)
+    dfd_isolated = {
+        "repository": "test/medium-isolated",
+        "elements": [
+            {
+                "id": "proc_isolated",
+                "type": "process",
+                "name": "Standalone Service",
+                "properties": {
+                    "provides_authentication": False,
+                    "enforces_authorization": False,
+                    "generates_audit_logs": False,
+                },
+            }
+        ],
+        "data_flows": [],
+    }
+    res_isolated = engine.analyze(dfd_isolated)
+    assert res_isolated["total_findings"] > 0
+    for finding in res_isolated["findings"]:
+        assert finding["exposure_level"] == "Medium"
+        assert finding["severity"] == finding["base_severity"]
+
+    # 2. Internal network flow (is_network=True / protocol set without external boundary)
+    dfd_internal_net = {
+        "repository": "test/medium-internal-net",
+        "elements": [
+            {"id": "proc_a", "type": "process", "name": "Service A"},
+            {"id": "proc_b", "type": "process", "name": "Service B"},
+        ],
+        "data_flows": [
+            {
+                "id": "flow_net",
+                "name": "InternalRPC",
+                "source": "proc_a",
+                "target": "proc_b",
+                "protocol": "TCP",
+                "is_network": True,
+                "crosses_trust_boundary": False,
+                "is_encrypted": False,
+                "defines_timeout": False,
+            }
+        ],
+    }
+    res_net = engine.analyze(dfd_internal_net)
+    flow_findings = [f for f in res_net["findings"] if f.get("component_id") == "flow_net"]
+    assert {f["threat_id"] for f in flow_findings} >= {"STRIDE-T-01", "STRIDE-D-02"}
+    for finding in flow_findings:
+        assert finding["exposure_level"] == "Medium"
+        assert finding["severity"] == finding["base_severity"]
+
+
+def test_contextual_risk_summary_by_severity_consistency():
+    """Verify summary_by_severity reflects contextual final severities rather than base_severity."""
+    from collections import Counter
+
+    engine = StrideEngine()
+    dfd = {
+        "repository": "test/summary-consistency",
+        "elements": [
+            {
+                "id": "proc_internal_a",
+                "type": "process",
+                "name": "Internal Worker A",
+                "properties": {
+                    "provides_authentication": False,
+                    "generates_audit_logs": False,
+                    "masks_error_details": False,
+                },
+            },
+            {
+                "id": "proc_internal_b",
+                "type": "process",
+                "name": "Internal Worker B",
+                "properties": {
+                    "provides_authentication": False,
+                    "generates_audit_logs": False,
+                },
+            },
+        ],
+        "data_flows": [
+            {
+                "id": "flow_internal",
+                "name": "InternalIPC",
+                "source": "proc_internal_a",
+                "target": "proc_internal_b",
+                "properties": {"defines_timeout": False},
+            }
+        ],
+    }
+    result = engine.analyze(dfd)
+    findings = result["findings"]
+    assert len(findings) > 0
+
+    contextual_counts = Counter(f["severity"] for f in findings)
+    base_counts = Counter(f["base_severity"] for f in findings)
+
+    # Critical base findings exist, but Low exposure downgrades all of them to High
+    assert base_counts["Critical"] > 0
+    assert contextual_counts["Critical"] == 0
+    assert result["summary_by_severity"]["Critical"] == 0
+
+    for sev in ("Critical", "High", "Medium", "Low"):
+        assert result["summary_by_severity"][sev] == contextual_counts[sev]
+
+
+def test_contextual_risk_rationale_formatting():
+    """Verify risk_rationale includes base severity, reference/rule id, exposure level, and final severity."""
+    engine = StrideEngine()
+    dfd = {
+        "repository": "test/rationale-format",
+        "nodes": [
+            {"id": "external_entity:client", "kind": "external_entity", "name": "Client"},
+            {"id": "process:api", "kind": "process", "name": "API Gateway"},
+        ],
+        "edges": [
+            {
+                "id": "flow_api",
+                "source": "external_entity:client",
+                "target": "process:api",
+                "label": "HTTP requests",
+                "protocol": "HTTP",
+                "is_encrypted": False,
+                "defines_timeout": False,
+            }
+        ],
+    }
+    result = engine.analyze(dfd)
+    elem_findings = [f for f in result["findings"] if f.get("component_id") == "process:api"]
+    flow_findings = [f for f in result["findings"] if f.get("component_id") == "flow_api"]
+    assert len(elem_findings) > 0
+    assert len(flow_findings) > 0
+
+    for finding in elem_findings + flow_findings:
+        rationale = finding["risk_rationale"]
+        assert f"Base: {finding['base_severity']}" in rationale
+        expected_ref = finding["references"][0] if finding.get("references") else finding["threat_id"]
+        assert expected_ref in rationale
+        assert f"Exposure: {finding['exposure_level']}" in rationale
+        assert f"-> {finding['severity']}" in rationale
+
+    # Also verify fallback to rule id when references list is empty
+    final_sev, base_sev, exp_level, fallback_rationale = engine._calculate_contextual_risk(
+        {"id": "CUSTOM-RULE-99", "severity": "Medium", "references": []},
+        {"id": "proc_isolated", "type": "process"},
+        is_flow=False,
+        context={},
+    )
+    assert base_sev == "Medium"
+    assert exp_level == "Medium"
+    assert final_sev == "Medium"
+    assert "Base: Medium (CUSTOM-RULE-99)" in fallback_rationale
+    assert "Exposure: Medium" in fallback_rationale
+    assert "-> Medium" in fallback_rationale
+
 
 
 

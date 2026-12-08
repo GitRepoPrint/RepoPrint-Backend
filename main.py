@@ -5,6 +5,7 @@ from app.config import settings
 from app.linddun.router import router as linddun_router
 from app.routers import dfd, dfd_source, github, github_app, health, history, me, repositories, stride
 from app.services.guard import DfdGuard
+from app.stride.router import router as stride_false_positives_router
 
 def create_app() -> FastAPI:
     app = FastAPI(title="RepoPrint Backend")
@@ -13,8 +14,8 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
-        allow_methods=["GET"],
-        allow_headers=["Accept"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Accept", "Content-Type", "Authorization"],
         max_age=600,
     )
     app.state.guard = DfdGuard.from_settings(settings)
@@ -27,6 +28,7 @@ def create_app() -> FastAPI:
     app.include_router(dfd.router)
     app.include_router(dfd_source.router)
     app.include_router(linddun_router)
+    app.include_router(stride_false_positives_router)
     app.include_router(stride.router)
 
     @app.get("/health")

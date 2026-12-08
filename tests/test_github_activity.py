@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import settings
-from app.services.github import GitHubError, fetch_activity, get_activity, parse_repo_url
+from app.services.github import GitHubError, canonical_repo_url, fetch_activity, get_activity, parse_repo_url
 from main import app
 
 from conftest import FakeGitHub, commit, pull
@@ -255,6 +255,22 @@ def test_parse_repo_url_accepts_the_urls_the_frontend_sends(url):
 def test_parse_repo_url_rejects_other_urls(url):
     with pytest.raises(GitHubError) as error:
         parse_repo_url(url)
+
+    assert error.value.status== 400
+
+
+@pytest.mark.parametrize(
+    "repository",
+    ["octocat/Hello-World", "OctoCat/hello-world", "https://github.com/octocat/Hello-World.git", "https://www.github.com/octocat/Hello-World/"],
+)
+def test_canonical_repo_url_writes_a_repository_always_the_same_way(repository):
+    assert canonical_repo_url(repository)== "https://github.com/octocat/hello-world"
+
+
+@pytest.mark.parametrize("repository", ["octocat", "not a repository", "https://gitlab.com/a/b"])
+def test_canonical_repo_url_rejects_what_is_not_a_repository(repository):
+    with pytest.raises(GitHubError) as error:
+        canonical_repo_url(repository)
 
     assert error.value.status== 400
 
