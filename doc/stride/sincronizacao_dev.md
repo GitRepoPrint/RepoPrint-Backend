@@ -2,7 +2,7 @@
 
 > **Estado: definitivo (2026-12-07).** Está pronto para implementar passo a passo. Cada passo diz os ficheiros, o que fazer e quando está pronto.
 > Repositórios:
-> - `RepoPrint-Backend`, branch `stride-implementation` (já tem a `dev`, merge `e85dbcf`);
+> - `RepoPrint-Backend`, branch `stride-implementation` (já tem a `dev`: merges `e85dbcf` e `e79a2d7`, este com as PRs #21 e #24);
 > - `RepoPrint-Frontend`, branch `STRIDE_front`.
 
 ## 0. Resumo
@@ -120,7 +120,7 @@ Têm também de bater o `stride_matrix` e as contagens por categoria, severidade
   - `UniqueConstraint("user_id", "repository", "threat_id", "component_id", name="uq_stride_false_positives_user_threat")`.
 - `app/models/__init__.py`: importar e exportar `StrideFalsePositive`.
 - `alembic/versions/20261207_<rev>_stride_false_positives.py`:
-  - `down_revision = "d26f4b08e17c"`;
+  - `down_revision = "b8d0f2a4c6e1"`: a junção de heads da `dev` (PR #24). Começou em `d26f4b08e17c`; no merge `e79a2d7` passou para depois da junção, para o histórico ter um só head. Uma base de dados que já tinha a `c813ecd54464` com o pai antigo tem de fazer primeiro `alembic downgrade d26f4b08e17c` (ou ser criada de novo);
   - cria a tabela, a FK `users.id ON DELETE CASCADE`, os índices `ix_..._threat_id` e `ix_..._user_id` e a chave única, tudo numa migração;
   - `downgrade` faz o inverso.
 - `tests/test_database_migrations.py`: acrescentar `stride_false_positives` onde está `linddun_false_positives`.
