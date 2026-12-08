@@ -119,11 +119,12 @@ async def report(session: AsyncSession, user: User, url: str, status: str) -> An
     repository_id= await session.scalar(select(Repository.id).where(Repository.user_id== user.id, Repository.url== url))
     if repository_id is None:
         return None
-    current= {
-        row.stage: row.status
-        for row in await session.scalars(select(AnalysisStage).where(AnalysisStage.repository_id== repository_id, AnalysisStage.stage.in_(("dfd", STRIDE_LINDDUN))))
-    }
-    if current.get("dfd")== COMPLETED and current.get(STRIDE_LINDDUN)!= COMPLETED:
+    stage_of= lambda name: (AnalysisStage.repository_id== repository_id, AnalysisStage.stage== name)
+    # A linha do DFD fica presa até ao commit: um DFD novo (`StageRun.begin`) muda essa linha antes de repor esta etapa, por
+    # isso espera por este aviso, ou este aviso espera por ele e já o vê "running". Sem isto, entre ler e escrever, um DFD novo
+    # podia ficar com a etapa "completed" sem ninguém o ter analisado.
+    dfd= await session.scalar(select(AnalysisStage.status).where(*stage_of("dfd")).with_for_update())
+    if dfd== COMPLETED and await session.scalar(select(AnalysisStage.status).where(*stage_of(STRIDE_LINDDUN)))!= COMPLETED:
         now= datetime.now(timezone.utc)
         values= {"status": status, "started_at": now, "completed_at": now if status== COMPLETED else None}
         await session.execute(
@@ -131,7 +132,7 @@ async def report(session: AsyncSession, user: User, url: str, status: str) -> An
             .values(repository_id=repository_id, stage=STRIDE_LINDDUN, **values)
             .on_conflict_do_update(constraint="uq_analysis_stages_repository_id_stage", set_=values)
         )
-        await session.commit()
+    await session.commit()
     return (await states(session, [repository_id]))[repository_id]
 
 
