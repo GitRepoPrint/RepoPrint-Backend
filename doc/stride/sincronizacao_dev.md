@@ -295,6 +295,8 @@ Têm também de bater o `stride_matrix` e as contagens por categoria, severidade
 
 ### PR-B2: retirar o motor Python (backend, depois da PR-F integrada)
 
+> Feito na branch `chore/remove-python-stride`, depois de a PR-F entrar na `dev` (frontend #20).
+
 **Antes:** confirmar que a PR-F entrou e que nada no frontend (em nenhuma branch ativa) chama `/stride` ou `/stride/analyze`.
 
 `refactor(stride): remove python engine` (como o `f60cb2c` do LINDDUN):

@@ -1,5 +1,9 @@
 # Cálculo de Risco Contextual no Motor STRIDE
 
+> O motor Python descrito aqui já não existe no backend (PR-B2). O mesmo cálculo corre agora no frontend, em
+> `src/stride/engine/engine.ts` (`RISK_MATRIX`, `exposureOf`, `contextualRisk`), com o catálogo em
+> `src/stride/engine/catalog.json`. Os caminhos abaixo são os de quando a mudança foi feita.
+
 ## 1. Problema Identificado
 Anteriormente, o motor STRIDE (`app/engines/stride/defensive_stride_engine.py`) atribuía o campo `severity` copiando diretamente o valor estático definido em `app/engines/stride/stride_catalog.json`. Isto significava que um componente interno isolado recebia exatamente o mesmo nível de risco (`Critical`, `High`, `Medium`, `Low`) que um endpoint exposto diretamente à Internet, sem uma justificação contextual objetiva.
 

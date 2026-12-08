@@ -10,10 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_session
 from app.models import Repository, User
 from app.routers.history import UNAVAILABLE, optional_history_store
-from app.schemas.repository import RepositoryIn, RepositoryOut
+from app.schemas.repository import AnalysisOut, RepositoryIn, RepositoryOut, StrideLinddunReportIn
 from app.services import analysis_stages, audit, background_analysis, github_oauth
 from app.services.auth import get_current_user
-from app.services.github import GitHubError, fetch_repository, parse_repo_url
+from app.services.github import GitHubError, canonical_repo_url, fetch_repository, parse_repo_url
 from app.services.github_oauth import GitHubOAuthError
 from app.services.history.store import SnapshotStore
 
@@ -21,6 +21,7 @@ router= APIRouter(prefix="/repositories", tags=["repositories"])
 
 RECONNECT= "A ligação ao GitHub deixou de ser válida. Liga a conta outra vez."
 DUPLICATE= "Este repositório já está associado"
+NOT_FOUND= "Repositório não encontrado"
 
 
 @router.get("", response_model=list[RepositoryOut])
@@ -78,6 +79,19 @@ async def associate(body: RepositoryIn, request: Request, background: Background
     return RepositoryOut.model_validate(repository).model_copy(update={"analysis": analysis[repository.id]})
 
 
+@router.put("/analysis/stride_linddun", response_model=AnalysisOut)
+async def report_stride_linddun(body: StrideLinddunReportIn, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
+    """O frontend avisa que o STRIDE e o LINDDUN acabaram ou falharam. Só para repositórios associados à conta."""
+    try:
+        url= canonical_repo_url(body.repository)
+    except GitHubError as error:
+        raise HTTPException(error.status, error.message)
+    analysis= await analysis_stages.report(session, user, url, body.status)
+    if analysis is None:
+        raise HTTPException(404, NOT_FOUND)
+    return analysis
+
+
 @router.delete("/{repository_id}", status_code=204)
 async def remove(
     repository_id: uuid.UUID,
@@ -87,7 +101,7 @@ async def remove(
 ):
     result= await session.execute(delete(Repository).where(Repository.id== repository_id, Repository.user_id== user.id))
     if result.rowcount== 0:
-        raise HTTPException(404, "Repositório não encontrado")
+        raise HTTPException(404, NOT_FOUND)
     if history_store is not None:
         # o histórico deste repositório vai com ele; se o MongoDB falhar o repositório fica (e o pedido pode repetir-se)
         try:
