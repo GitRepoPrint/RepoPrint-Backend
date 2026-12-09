@@ -6,6 +6,9 @@ Regras que valem para as duas implementações (os testes em tests/test_history_
 - a listagem não devolve o conteúdo cifrado (`crypto`), por isso listar nunca obriga a decifrar nada.
 """
 
+
+from __future__ import annotations
+
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Protocol
