@@ -65,6 +65,15 @@ class DfdFlow(BaseModel):
     resources: list[DfdFlowResource]
 
 
+class SubmoduleInfo(BaseModel):
+    path: str
+    repo: str | None= None
+    sha: str
+    analyzed: bool
+    reason: str | None= None
+    files_parsed: int | None= None
+
+
 class DfdStats(BaseModel):
     files_parsed: int
     files_with_syntax_errors: int
@@ -79,6 +88,7 @@ class DfdStats(BaseModel):
     listing_truncated: bool= False
     #: "graphql", "tree" (um pedido por ficheiro) ou "archive" (arquivo inteiro)
     fetch_method: str | None= None
+    submodules: list[SubmoduleInfo] | None= None
 
 
 class RepositoryRef(BaseModel):
