@@ -12,6 +12,7 @@ from app.routers.dfd import resolve_private_token
 from app.services.auth import get_current_user
 from app.services.code_fetcher import download_archive
 from app.services.github import GitHubError, parse_repo_url
+from app.services.submodules import valid_ref
 
 router= APIRouter(prefix="/dfd/source", tags=["dfd"])
 
@@ -69,6 +70,7 @@ def read_config(archive) -> dict:
 async def source(
     request: Request,
     url: str= Query(...),
+    ref: str | None= Query(None),
     user: User= Depends(get_current_user),
     session: AsyncSession= Depends(get_session),
 ):
@@ -77,8 +79,11 @@ async def source(
     except GitHubError as error:
         raise HTTPException(error.status, error.message)
 
+    if ref is not None and not valid_ref(ref):
+        raise HTTPException(400, "Branch inválido")
+
     guard= request.app.state.guard
-    key= ("source", str(user.id), owner.lower(), repo.lower())
+    key= ("source", str(user.id), owner.lower(), repo.lower(), *((ref,) if ref else ()))
     cached= guard.cache.get(key)
     if cached is not None:
         return cached
@@ -91,7 +96,7 @@ async def source(
         raise HTTPException(503, "Servidor ocupado: tente mais tarde", headers={"Retry-After": "10"})
     try:
         token= await resolve_private_token(user, session, owner, repo)
-        archive= await download_archive(owner, repo, token)
+        archive= await (download_archive(owner, repo, token, ref) if ref else download_archive(owner, repo, token))
         try:
             result= await asyncio.to_thread(read_config, archive)
         finally:

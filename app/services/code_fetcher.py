@@ -5,7 +5,7 @@ import posixpath
 import re
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 from urllib.parse import quote
 
@@ -99,11 +99,12 @@ def read_archive(archive: io.IOBase) -> list[SourceFile]:
     return files
 
 
-async def download_archive(owner: str, repo: str, token: str | None= None) -> tempfile.SpooledTemporaryFile:
+async def download_archive(owner: str, repo: str, token: str | None= None, ref: str | None= None) -> tempfile.SpooledTemporaryFile:
     spool= tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+    suffix= f"/{quote(ref, safe='/')}" if ref else ""
     try:
         async with httpx.AsyncClient(base_url=settings.github_api_url, headers=_headers(token), timeout=60, follow_redirects=True) as client:
-            async with client.stream("GET", f"/repos/{owner}/{repo}/tarball") as response:
+            async with client.stream("GET", f"/repos/{owner}/{repo}/tarball{suffix}") as response:
                 if response.is_error:
                     _raise_for(response)
                 size= 0
@@ -137,6 +138,8 @@ class TreeListing:
     entries: list[dict]
     #: a listagem ficou incompleta (uma pasta é grande demais até para a API)
     truncated: bool
+    gitlinks: list[dict]= field(default_factory=list)
+    gitmodules_sha: str | None= None
 
 
 @dataclass
@@ -149,6 +152,8 @@ class FetchResult:
     truncated: bool
     #: "graphql" (cerca de 100 ficheiros por pedido), "tree" (um pedido por ficheiro) ou "archive" (arquivo inteiro)
     method: str
+    gitlinks: list[dict]= field(default_factory=list)
+    gitmodules: str | None= None
 
 
 class _Unreadable(Exception):
@@ -222,14 +227,22 @@ def _raise_listing_error(response: httpx.Response):
     _raise_for(response)
 
 
-async def list_tree(client: httpx.AsyncClient, owner: str, repo: str) -> TreeListing:
+def _gitlinks(entries: list[dict], prefix: str= "") -> list[dict]:
+    return [{"path": f"{prefix}{e['path']}", "sha": e["sha"]} for e in entries if e.get("type") == "commit" and e.get("sha")]
+
+
+def _gitmodules_sha(entries: list[dict]) -> str | None:
+    return next((e.get("sha") for e in entries if e.get("path") == ".gitmodules" and e.get("type") == "blob"), None)
+
+
+async def list_tree(client: httpx.AsyncClient, owner: str, repo: str, ref: str | None= None) -> TreeListing:
     base= f"/repos/{owner}/{repo}/git/trees"
-    response= await client.get(f"{base}/HEAD", params={"recursive": "1"})
+    response= await client.get(f"{base}/{quote(ref, safe='') if ref else 'HEAD'}", params={"recursive": "1"})
     if response.is_error:
         _raise_listing_error(response)
     data= response.json()
     if not data.get("truncated"):
-        return TreeListing(data["sha"], data["tree"], False)
+        return TreeListing(data["sha"], data["tree"], False, _gitlinks(data["tree"]), _gitmodules_sha(data["tree"]))
 
     # Grande demais para uma listagem (o limite é cerca de 100 000 entradas): lista-se a raiz e cada pasta de topo à parte
     root= await client.get(f"{base}/{data['sha']}")
@@ -237,6 +250,7 @@ async def list_tree(client: httpx.AsyncClient, owner: str, repo: str) -> TreeLis
         _raise_listing_error(root)
     top= root.json()["tree"]
     entries= [e for e in top if e["type"] == "blob"]
+    gitlinks= _gitlinks(top)
     gate= asyncio.Semaphore(TREE_CONCURRENCY)
 
     async def folder(item: dict):
@@ -247,17 +261,19 @@ async def list_tree(client: httpx.AsyncClient, owner: str, repo: str) -> TreeLis
         if reply.is_error:
             return item["path"], [], True
         body= reply.json()
-        return item["path"], [e for e in body["tree"] if e["type"] == "blob"], bool(body.get("truncated"))
+        return item["path"], [e for e in body["tree"] if e["type"] in ("blob", "commit")], bool(body.get("truncated"))
 
     truncated= False
     for prefix, found, partial in await asyncio.gather(*(folder(item) for item in top if item["type"] == "tree")):
         truncated= truncated or partial
-        entries.extend({**e, "path": f"{prefix}/{e['path']}"} for e in found)
-    return TreeListing(data["sha"], entries, truncated)
+        entries.extend({**e, "path": f"{prefix}/{e['path']}"} for e in found if e["type"] == "blob")
+        gitlinks.extend(_gitlinks(found, f"{prefix}/"))
+    return TreeListing(data["sha"], entries, truncated, gitlinks, _gitmodules_sha(top))
 
 
 async def fetch_sources(
     client: httpx.AsyncClient, owner: str, repo: str, chosen: list[dict], *, concurrency: int | None= None, progress: Progress | None= None,
+    ref: str | None= None,
 ) -> tuple[list[SourceFile], int]:
     """Lê os ficheiros em paralelo (na ordem em que vieram). Devolve os que se leram e quantos falharam (não existem ou o GitHub deu erro)."""
     total= len(chosen)
@@ -267,7 +283,7 @@ async def fetch_sources(
 
     async def one(item: dict) -> bytes | None | int:
         """bytes se leu; None se falhou; 0 se não vale (binário)."""
-        url= f"{settings.github_raw_url}/{owner}/{repo}/HEAD/{quote(item['path'], safe='/')}"
+        url= f"{settings.github_raw_url}/{owner}/{repo}/{quote(ref, safe='/') if ref else 'HEAD'}/{quote(item['path'], safe='/')}"
         async with gate:
             result: bytes | None= None
             for attempt in range(2):
@@ -368,10 +384,11 @@ async def fetch_sources_graphql(
 
 async def _from_archive(
     owner: str, repo: str, progress: Progress | None, archive_loader: Callable[[], Awaitable] | None, token: str | None= None,
+    ref: str | None= None,
 ) -> FetchResult:
     if progress:
         progress("downloading", 0, 0)
-    archive= await (archive_loader() if archive_loader else download_archive(owner, repo, token))
+    archive= await (archive_loader() if archive_loader else download_archive(owner, repo, token, ref))
     try:
         files= await asyncio.to_thread(read_archive, archive)
     finally:
@@ -379,15 +396,25 @@ async def _from_archive(
     return FetchResult(files, len(files), False, False, "archive")
 
 
+async def read_gitmodules(client: httpx.AsyncClient, owner: str, repo: str, sha: str | None) -> str | None:
+    if not sha:
+        return None
+    try:
+        reply= await client.get(f"/repos/{owner}/{repo}/git/blobs/{sha}", headers={"Accept": "application/vnd.github.raw+json"})
+    except httpx.HTTPError:
+        return None
+    return reply.text if reply.status_code == 200 else None
+
+
 async def fetch_repository_files(
     owner: str, repo: str, *, progress: Progress | None= None, client: httpx.AsyncClient | None= None,
-    archive_loader: Callable[[], Awaitable] | None= None, token: str | None= None,
+    archive_loader: Callable[[], Awaitable] | None= None, token: str | None= None, ref: str | None= None,
 ) -> FetchResult:
     """O código de um repositório público. Lista os ficheiros e lê só os de código, em paralelo; num repositório muito grande lê uma
     amostra justa (FetchResult.sampled). Se isso não for possível (a rede falha, ou a maioria dos ficheiros não se lê) descarrega o
     arquivo inteiro. Um repositório que não existe ou um limite de pedidos do GitHub são erros e não se tentam de outra maneira."""
     if settings.dfd_fetch_method == "archive":
-        return await _from_archive(owner, repo, progress, archive_loader, token)
+        return await _from_archive(owner, repo, progress, archive_loader, token, ref)
 
     own= client is None
     if client is None:
@@ -399,7 +426,7 @@ async def fetch_repository_files(
     try:
         if progress:
             progress("listing", 0, 0)
-        listing= await list_tree(client, owner, repo)
+        listing= await list_tree(client, owner, repo, ref)
         candidates= candidate_files(listing.entries)
         # Com token, a API GraphQL dá cerca de 100 ficheiros por pedido: dá para ler muitos. Sem token cada ficheiro é um pedido ao
         # raw.githubusercontent.com (que tem limites) e a amostra é mais pequena.
@@ -408,12 +435,16 @@ async def fetch_repository_files(
         if graphql:
             files, failed= await fetch_sources_graphql(client, owner, repo, chosen, progress=progress)
         else:
-            files, failed= await fetch_sources(client, owner, repo, chosen, progress=progress)
+            files, failed= await fetch_sources(client, owner, repo, chosen, progress=progress, ref=ref)
         if chosen and failed > len(chosen) * MAX_FAILED_SHARE:
             raise _Unreadable()
-        return FetchResult(files, len(candidates), len(chosen) < len(candidates), listing.truncated, "graphql" if graphql else "tree")
+        gitmodules= await read_gitmodules(client, owner, repo, listing.gitmodules_sha) if listing.gitlinks else None
+        return FetchResult(
+            files, len(candidates), len(chosen) < len(candidates), listing.truncated, "graphql" if graphql else "tree",
+            listing.gitlinks, gitmodules,
+        )
     except (_Unreadable, httpx.HTTPError):
-        return await _from_archive(owner, repo, progress, archive_loader, token)
+        return await _from_archive(owner, repo, progress, archive_loader, token, ref)
     finally:
         if own:
             await client.aclose()
