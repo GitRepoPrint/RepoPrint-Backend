@@ -25,6 +25,11 @@ COPY alembic ./alembic
 RUN useradd --system --create-home repoprint
 USER repoprint
 
+# O tree-sitter-language-pack descarrega cada analisador de linguagem na primeira vez que o usa. Em execução isso falha por tempo
+# esgotado (e o repositório ficava sem essa linguagem), por isso descarregam-se aqui, uma vez, e ficam dentro da imagem.
+RUN python -c "from tree_sitter_language_pack import download; \
+download('python javascript typescript tsx java go rust ruby php csharp c cpp kotlin scala swift lua perl dart elixir haskell html bash nginx dockerfile sql'.split())"
+
 EXPOSE 8000
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
