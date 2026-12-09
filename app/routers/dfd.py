@@ -57,6 +57,15 @@ async def _analyse_repository(owner: str, repo: str, group_by: str, progress: Pr
     return to_schema(graph, owner, repo, group_by)
 
 
+def _remember(guard, key: tuple, result: dict) -> None:
+    """Guarda o resultado na cache, salvo se uma linguagem ficou por ler por falha de descarga (rede, tempo esgotado): essa falha é
+    passageira, e se ficasse na cache o repositório seria servido sem essa linguagem até a entrada expirar."""
+    unsupported= result.get("meta", {}).get("stats", {}).get("unsupported_languages") or {}
+    if any(str(reason).startswith("DownloadError") for reason in unsupported.values()):
+        return
+    guard.cache.set(key, result)
+
+
 def _failure(error: Exception) -> tuple[int, str] | None:
     if isinstance(error, GitHubError):
         return error.status, error.message
@@ -141,7 +150,7 @@ async def get_dfd(
         token= await _private_token(admission, user, session)
         async with analysis_stages.tracked(get_sessionmaker(), user, admission.owner, admission.repo, "dfd"):
             result= await _analyse_repository(admission.owner, admission.repo, group_by, token=token)
-        request.app.state.guard.cache.set(admission.key, result)
+        _remember(request.app.state.guard, admission.key, result)
         return result
     except (GitHubError, httpx.HTTPError) as error:
         status, detail= _failure(error)
@@ -210,7 +219,7 @@ async def stream_dfd(
         async def work():
             try:
                 result= await _analyse_repository(admission.owner, admission.repo, group_by, progress, token)
-                guard.cache.set(admission.key, result)
+                _remember(guard, admission.key, result)
                 final.append(_result_event(result))
             except (GitHubError, httpx.HTTPError) as error:
                 status, detail= _failure(error)

@@ -78,6 +78,42 @@ class TestTheStream:
         assert [e["type"] for e in events_of(client)] == ["result"]
         assert len(downloads) == 1
 
+    def _parser_that_fails_once(self, monkeypatch, error: Exception):
+        from app.services import dfd as dfd_service
+
+        real_parse_file= dfd_service.parse_file
+        state= {"broken": True}
+
+        def flaky_parse_file(path, language, source):
+            if state["broken"] and language == "python":
+                raise error
+            return real_parse_file(path, language, source)
+
+        monkeypatch.setattr(dfd_service, "parse_file", flaky_parse_file)
+        return state
+
+    def test_a_result_missing_a_language_because_of_a_failed_download_is_not_cached(self, monkeypatch, downloads):
+        class DownloadError(Exception):
+            pass
+
+        state= self._parser_that_fails_once(monkeypatch, DownloadError("timeout"))
+        client= TestClient(app_with(monkeypatch))
+        first= client.get("/dfd", params={"url": URL}).json()
+        assert "python" in first["meta"]["stats"]["unsupported_languages"]
+        state["broken"]= False
+        second= events_of(client)[-1]["graph"]
+        assert len(downloads) == 2  # a segunda vez analisou outra vez, em vez de servir o resultado incompleto da cache
+        assert second["meta"]["stats"]["unsupported_languages"] == {}
+        assert [e["type"] for e in events_of(client)] == ["result"]  # já completo: agora sim, vem da cache
+        assert len(downloads) == 2
+
+    def test_a_language_with_no_parser_at_all_is_still_cached(self, monkeypatch, downloads):
+        state= self._parser_that_fails_once(monkeypatch, LookupError("sem parser"))
+        client= TestClient(app_with(monkeypatch))
+        client.get("/dfd", params={"url": URL})
+        assert [e["type"] for e in events_of(client)] == ["result"]
+        assert len(downloads) == 1
+
     def test_the_result_says_how_the_code_was_read(self, monkeypatch, downloads):
         stats= events_of(TestClient(app_with(monkeypatch)))[-1]["graph"]["meta"]["stats"]
         assert (stats["files_parsed"], stats["files_found"], stats["sampled"], stats["fetch_method"]) == (4, 4, False, "archive")
