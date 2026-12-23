@@ -3,7 +3,7 @@ import re
 import statistics
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 import httpx
 from app.config import settings
 
@@ -26,6 +26,9 @@ WEEK_SECONDS= 7 * 24 * 3600
 CI_PASSING= {"success": True, "failure": False, "timed_out": False, "startup_failure": False}
 CI_RUNS= 50
 CI_IGNORED_EVENTS= {"workflow_run", "dynamic"}  # notificações e automatismos do GitHub
+SONAR_API= "https://sonarcloud.io"
+SONAR_APP= "sonarqubecloud"
+SONAR_KEY_RE= re.compile(r"[\w.:-]{1,400}", re.ASCII)
 API = settings.github_api_url
 
 REPO_RE= re.compile(
@@ -191,6 +194,35 @@ async def _ci(client: httpx.AsyncClient, base: str, branch: str) -> dict | None:
     }
 
 
+async def _sonar_project(client: httpx.AsyncClient, base: str, sha: str) -> str | None:
+    response= await _get(client, f"{base}/commits/{sha}/check-runs", "Checks of the newest commit, to find its SonarCloud project", per_page=100)
+    for run in response.json().get("check_runs") or []:
+        if (run.get("app") or {}).get("slug")!= SONAR_APP:
+            continue
+        key= parse_qs(urlsplit(run.get("details_url") or "").query).get("id", [""])[0]
+        if SONAR_KEY_RE.fullmatch(key):
+            return key
+    return None
+
+
+async def _sonar_coverage(project: str, branch: str) -> float | None:
+    """Cliente à parte: o token do GitHub não sai daqui."""
+    try:
+        async with httpx.AsyncClient(base_url=SONAR_API, timeout=10) as client:
+            response= await client.get("/api/measures/component", params={"component": project, "metricKeys": "coverage", "branch": branch})
+        if response.status_code!= 200:
+            return None
+        value= float(next(m["value"] for m in response.json()["component"]["measures"] if m["metric"]== "coverage"))
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, StopIteration):
+        return None
+    return value if 0 <= value <= 100 else None
+
+
+async def _coverage(client: httpx.AsyncClient, base: str, sha: str | None, branch: str) -> float | None:
+    project= await _optional(_sonar_project(client, base, sha)) if sha else None
+    return await _sonar_coverage(project, branch) if project else None
+
+
 def branch_rules(branch: str, detail: dict, rules: list[dict] | None) -> dict:
     classic= detail.get("protection") or {}
     hidden= bool(classic.get("enabled"))
@@ -343,11 +375,12 @@ async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict
             commits_90d= await _count(client, f"{base}/commits", "Commits of the last 90 days, counted because the sample hit the cap", since=since_90.isoformat())
         else:
             commits_90d= len(commit_sample)
-        branches, ci, rules, merged_reviews= await asyncio.gather(
+        branches, ci, rules, merged_reviews, coverage= await asyncio.gather(
             _optional(_branches(client, base, info["default_branch"])),
             _optional(_ci(client, base, info["default_branch"])),
             _optional(_branch_rules(client, base, info["default_branch"])),
             _optional(_merged_reviews(client, owner, repo)),
+            _coverage(client, base, head_sha, info["default_branch"]),
         )
 
     contributors= contributor_ranking(commit_sample)
@@ -382,6 +415,7 @@ async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict
         "license": {"spdx_id": info["license"].get("spdx_id"), "name": info["license"].get("name")} if info.get("license") else None,
         "branches": branches,
         "ci": ci,
+        "coverage": coverage,
         "weekly_commits": weekly_commits(commit_sample, now, window_start),
         "punch_card": punch_card(commit_sample),
         "recent_prs": recent_prs(closed_prs),

@@ -125,8 +125,8 @@ async def test_the_run_stays_in_a_normal_number_of_requests(install):
 
     data= await fetch_activity("o", "r")
 
-    assert len(fake.calls)== 9
-    assert len(data["requests"])== 9
+    assert len(fake.calls)== 10
+    assert len(data["requests"])== 10
 
 
 UNPROTECTED= [{"name": "main", "protected": False}]
