@@ -42,7 +42,7 @@ async def test_everything_needs_a_session(client):
 async def test_a_mark_counts_only_for_who_made_it(client):
     created= await mark(client)
     assert created.status_code== 201
-    assert created.json()== {"id": created.json()["id"], "threat_id": "L1", "component_id": THREAT["component_id"], "reason": "é um proxy interno"}
+    assert created.json()== {"id": created.json()["id"], "threat_id": "L1", "component_id": THREAT["component_id"], "reason": "é um proxy interno", "marked_by": "you", "author": None, "can_undo": True}
 
     assert (await listed(client)).json()== [created.json()]
     assert (await listed(client, **BIA)).json()== []

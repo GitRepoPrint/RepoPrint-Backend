@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from app.services.history import codec
-from app.services.history.crypto import Keyring, aad_for
+from app.services.history.crypto import HistoryCryptoError, Keyring, aad_for
 from app.services.history.kinds import KIND, PARTS, SCHEMA_VERSION, InvalidPart, WrongRepository
 from app.services.history.store import SnapshotRecord, SnapshotStore
 
@@ -87,6 +87,25 @@ class HistoryService:
         await self._make_room(user_id, repository_id)
         await self._store.insert(record)
         return replace(record, crypto=None), True
+
+    async def copy(self, source: tuple[str, str], target: tuple[str, str], copied: list[tuple[str, str, str]]) -> None:
+        """Copia o histórico para outro utilizador, cifrado de novo para ele. Junta a `copied` o que criou."""
+        existing= await self._store.list(*target)
+        moments= {(record.commit_sha, record.created_at) for record in existing}
+        missing= [record for record in await self._store.list(*source) if (record.commit_sha, record.created_at) not in moments]
+        for listed in missing[:max(self._max_per_repo - len(existing), 0)]:
+            record= await self._store.get(*source, listed.id)
+            if record is None:
+                continue
+            try:
+                packed= self._keyring.open(record.crypto, aad_for(record.id, record.user_id, record.kind, record.schema_version))
+            except HistoryCryptoError:
+                continue
+            user_id, repository_id= target
+            snapshot_id= str(uuid.uuid4())
+            sealed= self._keyring.seal(packed, aad_for(snapshot_id, user_id, record.kind, record.schema_version))
+            await self._store.insert(replace(record, id=snapshot_id, user_id=user_id, repository_id=repository_id, crypto=sealed))
+            copied.append((user_id, repository_id, snapshot_id))
 
     async def list(self, user_id: str, repository_id: str) -> list[SnapshotRecord]:
         # Só o formato de agora: os de antes (outro tipo ou outra versão do conteúdo) não se sabem mostrar

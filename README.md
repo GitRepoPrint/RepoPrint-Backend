@@ -32,6 +32,12 @@ Everything except `/health*` and `/dfd`, `/dfd/stream` needs `Authorization: Bea
 | `GET`, `DELETE /repositories/{id}/history/snapshots/{snapshot_id}` | read one, decrypted, or delete it |
 | `GET`, `POST /stride/false-positives`, `DELETE /stride/false-positives/{id}` | STRIDE threats you dismissed |
 | `GET`, `POST /linddun/false-positives`, `DELETE /linddun/false-positives/{id}` | LINDDUN threats you dismissed |
+| `GET`, `POST /teams`, `PATCH`, `DELETE /teams/{id}` | your teams, the ones you are in and ownership offers; create, rename or delete one |
+| `POST /teams/{id}/repositories`, `PATCH`, `DELETE /teams/{id}/repositories/{repository_id}` | share a repository, share its history, stop sharing |
+| `PUT /teams/{id}/members/{member_id}/permissions`, `DELETE /teams/{id}/members/{member_id}`, `DELETE /teams/{id}/membership` | set what a member sees, remove a member, leave a team |
+| `POST /teams/{id}/invites`, `DELETE /teams/{id}/invites/{invite_id}`, `POST /team-invites/preview`, `POST /team-invites/accept` | single-use invites: a link valid for one hour plus a PIN with three attempts |
+| `POST`, `DELETE /teams/{id}/transfer`, `POST /teams/{id}/transfer/accept` | offer the team to a member, withdraw or decline the offer, accept it |
+| `GET /shared/repositories`, `GET /shared/repositories/{id}`, `GET /shared/repositories/{id}/history`, `GET /shared/repositories/{id}/history/{snapshot_id}` | what a member can open: the last recorded analysis and, if shared, the earlier ones |
 
 `/dfd`, `/dfd/stream` and `/dfd/source` take `ref=` (branch, tag or commit; default `HEAD`). `/dfd` and `/dfd/stream` take `submodules=true` (signed in only): each GitHub submodule is analysed at its pinned commit, at most 8.
 
@@ -129,7 +135,7 @@ Listing only reads the plain part, so it never decrypts anything. An entry is de
 
 Generate a key with `python -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"`.
 
-**Access.** Every query is filtered by the signed-in user; someone else's repository or entry answers 404. Responses are `Cache-Control: no-store`. Recording is rate limited per user.
+**Access.** Every query is filtered by the signed-in user; someone else's repository or entry answers 404. The exception is a repository shared with a team: members read the parts the owner allowed, through `/shared/repositories`. Without the history keys nothing is recorded, so members cannot open any analysis. Responses are `Cache-Control: no-store`. Recording is rate limited per user.
 
 **Your data.** `GET /me/export` lists each entry's metadata and summary (not the encrypted content, which you open through the history endpoints). Deleting a repository or your account deletes its entries first; if MongoDB is down the request fails with 503 before anything else is deleted, so it can simply be repeated.
 
@@ -170,7 +176,7 @@ Depois do `docker compose up`, a partir de `RepoPrint/`:
 | `docker compose logs migrate` | `Running upgrade ... initial schema` na primeira vez; nas seguintes, nenhuma linha `Running upgrade` (nada a aplicar) |
 | `curl localhost:8000/health/db` | `{"status":"ok"}` (`503` se o backend não chega à base de dados) |
 | `docker compose exec db pg_isready -U repoprint -d repoprint` | `accepting connections` |
-| `docker compose exec db psql -U repoprint -d repoprint -c '\dt'` | 19 linhas: as 18 tabelas e a `alembic_version` |
+| `docker compose exec db psql -U repoprint -d repoprint -c '\dt'` | 23 linhas: as 22 tabelas e a `alembic_version` |
 | `docker compose exec db psql -U repoprint -d repoprint -c 'select * from alembic_version'` | o id da última migração (o mesmo de `alembic heads`) |
 
 Se mudaste `POSTGRES_USER` ou `POSTGRES_DB` no `.env`, usa os teus valores nos comandos `-U` e `-d`. Também podes ligar um cliente gráfico a `localhost:5433` (a `POSTGRES_PORT`).

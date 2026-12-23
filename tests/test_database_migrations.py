@@ -26,7 +26,7 @@ EXPECTED_TABLES= {
     "linddun_false_positives",
     "repositories",
     "stride_false_positives",
-    "team_members",
+    "team_invites", "team_members", "team_permissions", "team_repositories", "team_transfers",
     "teams",
     "threat_findings",
     "users",

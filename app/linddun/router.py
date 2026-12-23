@@ -3,14 +3,15 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
 from app.linddun.models import LinddunFalsePositive
-from app.linddun.schemas import LinddunFalsePositiveIn, LinddunFalsePositiveOut
+from app.linddun.schemas import LinddunFalsePositiveIn
 from app.models import User
-from app.services import audit
+from app.routers.teams import team_errors
+from app.schemas.team import FalsePositiveOut
+from app.services import audit, teams
 from app.services.auth import get_current_user
 from app.services.github import GitHubError, canonical_repo_url
 
@@ -25,38 +26,30 @@ def _repository_url(repository: str) -> str:
         raise HTTPException(error.status, error.message)
 
 
-@router.get("", response_model=list[LinddunFalsePositiveOut])
+@router.get("", response_model=list[FalsePositiveOut])
 async def list_false_positives(
     repository: str= Query(max_length=500),
+    shared: uuid.UUID | None= None,
     user: User= Depends(get_current_user),
     session: AsyncSession= Depends(get_session),
 ):
-    url= _repository_url(repository)
-    return list(await session.scalars(
+    async with team_errors(session):
+        scope= await teams.false_positive_scope(session, user, _repository_url(repository), shared)
+    rows= list(await session.scalars(
         select(LinddunFalsePositive)
-        .where(LinddunFalsePositive.user_id== user.id, LinddunFalsePositive.repository== url)
+        .where(LinddunFalsePositive.user_id== scope.owner_id, LinddunFalsePositive.repository== scope.url)
         .order_by(LinddunFalsePositive.created_at)
     ))
+    return await teams.describe_false_positives(session, user, rows)
 
 
-@router.post("", response_model=LinddunFalsePositiveOut, status_code=201)
+@router.post("", response_model=FalsePositiveOut, status_code=201)
 async def mark_false_positive(body: LinddunFalsePositiveIn, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
-    url= _repository_url(body.repository)
-    threat= body.threat
-    values= {
-        "component_name": threat.component_name, "file_path": threat.file_path,
-        "source": threat.source, "target": threat.target, "reason": body.reason, "threat": threat.model_dump(mode="json"),
-    }
-    # Marcar outra vez a mesma ameaça do mesmo repositório só atualiza o motivo
-    statement= (
-        insert(LinddunFalsePositive)
-        .values(user_id=user.id, repository=url, threat_id=threat.threat_id, component_id=threat.component_id, **values)
-        .on_conflict_do_update(index_elements=["user_id", "repository", "threat_id", "component_id"], set_=values)
-        .returning(LinddunFalsePositive)
-    )
-    saved= await session.scalar(statement, execution_options={"populate_existing": True})
-    audit.record(session, "linddun.false_positive_marked", user_id=user.id, details={"threat_id": threat.threat_id})
-    result= LinddunFalsePositiveOut.model_validate(saved)
+    async with team_errors(session):
+        scope= await teams.false_positive_scope(session, user, _repository_url(body.repository), body.shared)
+    saved= await teams.save_false_positive(session, LinddunFalsePositive, user, scope, body.threat, body.reason)
+    audit.record(session, "linddun.false_positive_marked", user_id=user.id, details={"threat_id": body.threat.threat_id})
+    [result]= await teams.describe_false_positives(session, user, [saved])
     await session.commit()
     return result
 
@@ -64,7 +57,7 @@ async def mark_false_positive(body: LinddunFalsePositiveIn, user: User= Depends(
 @router.delete("/{false_positive_id}", status_code=204)
 async def remove_false_positive(false_positive_id: uuid.UUID, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
     found= await session.get(LinddunFalsePositive, false_positive_id)
-    if found is None or found.user_id!= user.id:
+    if found is None or not await teams.can_remove_false_positive(session, user, found):
         raise HTTPException(404, "Falso positivo não encontrado")
     audit.record(session, "linddun.false_positive_removed", user_id=user.id, details={"threat_id": found.threat_id})
     await session.delete(found)
