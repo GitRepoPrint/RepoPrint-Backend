@@ -40,6 +40,7 @@ async def callback(body: AppCallbackIn, user: User= Depends(get_current_user), s
 @router.get("/status")
 async def status(user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
     rows= await github_app.installations(session, user)
+    login= await github_app.own_login(session, user)
     return {
         "configured": github_app.configured(),
         "installations": [
@@ -49,6 +50,7 @@ async def status(user: User= Depends(get_current_user), session: AsyncSession= D
                 "account_type": row.account_type,
                 "repository_selection": row.repository_selection,
                 "failing": row.failed_since is not None,
+                "own_account": github_app.is_own_account(row, login),
             }
             for row in rows
         ],
@@ -57,6 +59,10 @@ async def status(user: User= Depends(get_current_user), session: AsyncSession= D
 
 @router.delete("/installations/{installation_id}", status_code=204)
 async def remove(installation_id: int, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
-    if not await github_app.remove(session, user, installation_id):
+    try:
+        removed= await github_app.remove(session, user, installation_id)
+    except GitHubAppError as error:
+        raise app_error(error)
+    if not removed:
         raise HTTPException(404, "Instalação não encontrada")
     return Response(status_code=204)
