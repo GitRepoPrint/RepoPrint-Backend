@@ -119,11 +119,12 @@ class DfdGuard:
         )
 
     def client_id(self, host: str | None, forwarded_for: str | None) -> str:
-        """Quem pede. Atrás de um proxy todos chegam com o endereço dele: só se confia no X-Forwarded-For se for dito."""
+        """Quem pede. Atrás de um proxy todos chegam com o endereço dele: só se confia no X-Forwarded-For se for dito,
+        e só no último endereço, que é o que o proxy escreveu (os anteriores vêm do cliente)."""
         if self.trust_forwarded_for and forwarded_for:
-            first= forwarded_for.split(",")[0].strip()
-            if first:
-                return first
+            nearest= forwarded_for.split(",")[-1].strip()
+            if nearest:
+                return nearest
         return host or "unknown"
 
     async def lease(self) -> Lease | None:

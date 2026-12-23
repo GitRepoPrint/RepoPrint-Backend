@@ -6,7 +6,7 @@ import re
 import tarfile
 import tempfile
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Iterator
 from urllib.parse import quote
 
 import httpx
@@ -16,6 +16,7 @@ from app.config import settings
 from app.services.github import GitHubError, _headers
 
 MAX_ARCHIVE_BYTES= 100 * 1024 * 1024
+MAX_UNPACKED_BYTES= 1024 * 1024 * 1024
 MAX_FILE_BYTES= 1024 * 1024
 MAX_TOTAL_BYTES= 60 * 1024 * 1024
 MAX_FILES= 3000
@@ -77,25 +78,31 @@ def _keep(path: str) -> str | None:
     return language
 
 
+def archive_files(archive: io.IOBase, max_file_bytes: int) -> Iterator[tuple[str, int, Callable[[], bytes]]]:
+    with tarfile.open(fileobj=archive, mode="r:gz") as tar:
+        for member in tar:
+            if member.offset_data + member.size > MAX_UNPACKED_BYTES:
+                raise GitHubError(413, "Repositório demasiado grande")
+            # o primeiro segmento é a pasta "owner-repo-sha" que o GitHub põe no tarball
+            _, _, path= member.name.partition("/")
+            if path and member.isfile() and 0 < member.size <= max_file_bytes:
+                yield path, member.size, lambda member=member: tar.extractfile(member).read()
+
+
 def read_archive(archive: io.IOBase) -> list[SourceFile]:
     files: list[SourceFile]= []
     total= 0
-    with tarfile.open(fileobj=archive, mode="r:gz") as tar:
-        for member in tar:
-            if not member.isfile() or member.size == 0 or member.size > MAX_FILE_BYTES:
-                continue
-            # o primeiro segmento é a pasta "owner-repo-sha" que o GitHub põe no tarball
-            _, _, path= member.name.partition("/")
-            language= _keep(path) if path else None
-            if not language:
-                continue
-            data= tar.extractfile(member).read()
-            if b"\0" in data[:8000]:
-                continue
-            total += len(data)
-            files.append(SourceFile(path, language, data))
-            if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
-                break
+    for path, _, read in archive_files(archive, MAX_FILE_BYTES):
+        language= _keep(path)
+        if not language:
+            continue
+        data= read()
+        if b"\0" in data[:8000]:
+            continue
+        total += len(data)
+        files.append(SourceFile(path, language, data))
+        if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
+            break
     return files
 
 

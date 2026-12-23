@@ -1,6 +1,5 @@
 import asyncio
 import re
-import tarfile
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -8,10 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
 from app.models import User
+from app.routers.common import github_errors, take_lease
 from app.routers.dfd import resolve_private_token
 from app.services.auth import get_current_user
-from app.services.code_fetcher import download_archive
-from app.services.github import GitHubError, parse_repo_url
+from app.services.code_fetcher import archive_files, download_archive
+from app.services.github import ensure_public, parse_repo_url
 from app.services.submodules import valid_ref
 
 router= APIRouter(prefix="/dfd/source", tags=["dfd"])
@@ -47,22 +47,18 @@ def read_config(archive) -> dict:
     files: dict[str, str]= {}
     total= 0
     truncated= False
-    with tarfile.open(fileobj=archive, mode="r:gz") as tar:
-        for member in tar:
-            if not member.isfile() or member.size == 0 or member.size > MAX_FILE_BYTES:
-                continue
-            _, _, path= member.name.partition("/")
-            if not path or not is_candidate(path):
-                continue
-            if len(files) >= MAX_FILES or total + member.size > MAX_TOTAL_BYTES:
-                truncated= True
-                continue
-            data= tar.extractfile(member).read()
-            if b"\0" in data[:8000]:
-                continue
-            tree.append({"path": path, "type": "blob", "size": len(data)})
-            files[path]= data.decode("utf-8", errors="replace")
-            total+= len(data)
+    for path, size, read in archive_files(archive, MAX_FILE_BYTES):
+        if not is_candidate(path):
+            continue
+        if len(files) >= MAX_FILES or total + size > MAX_TOTAL_BYTES:
+            truncated= True
+            continue
+        data= read()
+        if b"\0" in data[:8000]:
+            continue
+        tree.append({"path": path, "type": "blob", "size": len(data)})
+        files[path]= data.decode("utf-8", errors="replace")
+        total+= len(data)
     return {"tree": tree, "truncated": truncated, "files": files}
 
 
@@ -74,10 +70,8 @@ async def source(
     user: User= Depends(get_current_user),
     session: AsyncSession= Depends(get_session),
 ):
-    try:
+    with github_errors():
         owner, repo= parse_repo_url(url)
-    except GitHubError as error:
-        raise HTTPException(error.status, error.message)
 
     if ref is not None and not valid_ref(ref):
         raise HTTPException(400, "Branch inválido")
@@ -88,21 +82,17 @@ async def source(
     if cached is not None:
         return cached
 
-    wait= guard.limiter.check(guard.client_id(request.client.host if request.client else None, request.headers.get("x-forwarded-for")))
-    if wait > 0:
-        raise HTTPException(429, "Demasiados pedidos: tente mais tarde", headers={"Retry-After": str(int(wait) + 1)})
-    lease= await guard.lease()
-    if lease is None:
-        raise HTTPException(503, "Servidor ocupado: tente mais tarde", headers={"Retry-After": "10"})
+    lease= await take_lease(request)
     try:
         token= await resolve_private_token(user, session, owner, repo)
-        archive= await (download_archive(owner, repo, token, ref) if ref else download_archive(owner, repo, token))
-        try:
-            result= await asyncio.to_thread(read_config, archive)
-        finally:
-            archive.close()
-    except GitHubError as error:
-        raise HTTPException(error.status, error.message)
+        with github_errors():
+            if not token:
+                await ensure_public(owner, repo)
+            archive= await (download_archive(owner, repo, token, ref) if ref else download_archive(owner, repo, token))
+            try:
+                result= await asyncio.to_thread(read_config, archive)
+            finally:
+                archive.close()
     except httpx.HTTPError:
         raise HTTPException(502, "Falha ao contactar o GitHub")
     finally:

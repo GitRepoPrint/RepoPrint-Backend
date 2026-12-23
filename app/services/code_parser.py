@@ -60,9 +60,10 @@ TEMPLATE_LANGUAGES= {
     "htmldjango", "jinja2", "twig", "liquid", "blade", "razor", "rshtml", "gotmpl", "heex", "eex", "tera",
     "vento", "embeddedtemplate", "templ", "fusion", "glimmer", "php", "slim", "haml", "pug", "cfml",
 }
-TAG_RE= re.compile(r"<\s*(form|script|iframe|embed|object|link|img|source|video|audio|input|textarea|select)\b([^>]*)>", re.I)
-ATTR_RE= re.compile(r"""([\w:@.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""")
-SCRIPT_BLOCK_RE= re.compile(r"<\s*script\b([^>]*)>(.*?)<\s*/\s*script\s*>", re.I | re.S)
+TAG_RE= re.compile(r"<\s*(form|script|iframe|embed|object|link|img|source|video|audio|input|textarea|select)\b([^>]{0,2000})>", re.I)
+ATTR_RE= re.compile(r"""(?<![\w:@.-])([\w:@.-]++)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""")
+SCRIPT_BLOCK_RE= re.compile(r"<\s*script\b([^>]{0,2000})>(.*?)<\s*/\s*script\s*>", re.I | re.S)
+SCRIPT_CLOSE_RE= re.compile(r"<\s*/\s*script\s*>", re.I)
 
 
 @dataclass
@@ -150,7 +151,7 @@ def _callee(node: Node) -> str | None:
             function= name
             if owner is not None:
                 return f"{_text(owner)}.{_text(name)}"[:MAX_CALL_TEXT]
-    text= re.sub(r"\s+", "", _text(function))
+    text= re.sub(r"\s+", "", (function.text or b"")[:MAX_STRING_BYTES].decode("utf8", errors="replace"))
     return text[:MAX_CALL_TEXT] or None
 
 
@@ -292,7 +293,7 @@ def _bases(node: Node, language: str) -> list[str]:
 
 def _bindings(text: str, kind: str, language: str) -> list[tuple[str, str, str]]:
     """(nome local, módulo, nome original) que um import traz para o ficheiro."""
-    text= text.strip()
+    text= " ".join(text.split())
     found: list[tuple[str, str, str]]= []
 
     def named(items: str, module: str, joiner: str= " as "):
@@ -350,7 +351,7 @@ def _bindings(text: str, kind: str, language: str) -> list[tuple[str, str, str]]
                 if module:
                     found.append((alias.strip() or original.strip(), module, original.strip()))
     elif language == "php" and kind == "namespace_use_declaration":
-        for match in re.finditer(r"([\w\\]+?)(?:\s+as\s+(\w+))?\s*[,;]", text.removeprefix("use").strip() + ";"):
+        for match in re.finditer(r"(?<![\w\\])([\w\\]++)(?:\s+as\s+(\w+))?\s*[,;]", text.removeprefix("use").strip() + ";"):
             path, alias= match.groups()
             found.append((alias or path.split("\\")[-1], path, path.split("\\")[-1]))
     elif language == "csharp" and kind == "using_directive":
@@ -465,9 +466,8 @@ def _inline_script(state: _State, attrs: dict[str, str], body: bytes, line_offse
             pass
 
 
-def _is_docstring(node: Node) -> bool:
+def _is_docstring(node: Node, parent: Node | None) -> bool:
     # uma string sozinha numa instrução é um docstring (ou um "use strict"), nunca um fluxo de dados
-    parent= node.parent
     if parent is None or "string" not in node.type:
         return False
     if parent.type == "expression_statement":
@@ -479,13 +479,13 @@ def _is_docstring(node: Node) -> bool:
 def _walk(root: Node, state: _State, line_offset: int= 0, language: str | None= None, byte_offset: int= 0):
     language= language or state.language
     detect_routes= not routes.is_test_path(state.path)
-    stack= [root]
+    stack: list[tuple[Node, Node | None]]= [(root, None)]
     while stack:
-        node= stack.pop()
-        if _is_docstring(node):
+        node, parent= stack.pop()
+        if _is_docstring(node, parent):
             continue
         kind= node.type
-        stack.extend(reversed(node.children))
+        stack.extend((child, node) for child in reversed(node.children))
 
         if kind in ("start_tag", "self_closing_tag"):
             state.saw_tags= True
@@ -565,7 +565,8 @@ def _walk(root: Node, state: _State, line_offset: int= 0, language: str | None= 
 
 def _scan_template(source: bytes, state: _State):
     text= source.decode("utf8", errors="replace")
-    for match in SCRIPT_BLOCK_RE.finditer(text):
+    closes= [match.end() for match in SCRIPT_CLOSE_RE.finditer(text)]
+    for match in SCRIPT_BLOCK_RE.finditer(text, 0, closes[-1] if closes else 0):
         attrs= {m[0].lower(): m[1] or m[2] or m[3] for m in ATTR_RE.findall(match.group(1))}
         if "src" not in attrs:
             _inline_script(state, attrs, match.group(2).encode(), text.count("\n", 0, match.start(2)))

@@ -34,6 +34,7 @@ TEST_PATH_RE= re.compile(r"(^|/)(tests?|__tests__|specs?|e2e|testing|__mocks__)/
 STRING_RE= re.compile(r"""(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)')""")
 ANNOTATION_RE= re.compile(r"^(?:#!?\[|@|\[)?\s*([\w.:]+)\s*(?:\((.*)\))?\s*\]?$", re.S)
 MAX_ROUTES= 500
+MAX_ROUTE_TEXT= 5000
 
 
 def is_test_path(path: str) -> bool:
@@ -65,7 +66,7 @@ def is_annotation(node: Node, language: str) -> bool:
 
 def _parse_annotation(node: Node) -> tuple[str, str] | None:
     match= ANNOTATION_RE.match(_text(node).strip())
-    return (match.group(1), match.group(2) or "") if match else None
+    return (match.group(1), (match.group(2) or "")[:MAX_ROUTE_TEXT]) if match else None
 
 
 def _target(node: Node, language: str) -> Node | None:
@@ -225,17 +226,15 @@ def _handler_span(node: Node, args: list[Node]) -> tuple[int, int] | None:
 def _string_arg(arg: Node) -> str | None:
     if "string" not in arg.type:
         return None
-    found= _strings(_text(arg))
-    if found:
-        return found[0]
-    inner= _text(arg).strip("\"'`")
-    return inner
+    text= _text(arg)[:MAX_ROUTE_TEXT]
+    found= _strings(text)
+    return found[0] if found else text.strip("\"'`")
 
 
 def _handler_name(args: list[Node], minimum: int= 2) -> str:
     if len(args) < minimum:
         return ""
-    last= _text(args[-1]).strip().strip("\"'")
+    last= _text(args[-1])[:MAX_ROUTE_TEXT].strip().strip("\"'")
     last= re.sub(r"\.as_view\(.*\)$", "", last)
     return last if re.fullmatch(r"[\w.:\\@\[\]'\"]+", last) and len(last) < 80 else ""
 
@@ -278,7 +277,7 @@ def call_routes(node: Node, callee: str, language: str, path: str) -> list[dict]
             return [route(method.upper() or "ANY", route_path, _handler_name(args))]
 
     if name in ("add_url_rule", "add_api_route", "add_route", "add_api_websocket_route") and first and first.startswith("/"):
-        methods= _methods_in(_text(node)) or ["GET"]
+        methods= _methods_in(_text(node)[:MAX_ROUTE_TEXT]) or ["GET"]
         return [route(m, first, _handler_name(args)) for m in methods]
 
     if callee in ("path", "re_path", "url") and first is not None and language == "python":  # Django
@@ -300,7 +299,7 @@ def call_routes(node: Node, callee: str, language: str, path: str) -> list[dict]
     if name == "route" and "object" in args[0].type:  # fastify/hapi: route({ method, url, handler })
         body= _text(args[0])
         found= re.search(r"""(?:url|path)\s*:\s*["']([^"']+)["']""", body)
-        methods= re.search(r"""method\s*:\s*(\[[^\]]*\]|["']\w+["'])""", body)
+        methods= re.search(r"""method\s*:\s*(\[[^\[\]]*\]|["']\w+["'])""", body)
         if found:
             listed= [m.upper() for m in _strings(methods.group(1))] if methods else []
             return [route(m, found.group(1)) for m in listed or ["ANY"]]

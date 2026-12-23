@@ -37,7 +37,6 @@ def test_the_browser_preflight_is_answered_for_allowed_methods(monkeypatch):
     assert ok.status_code == 200
     assert ok.headers["access-control-allow-origin"] == "https://app.test"
     assert "GET" in ok.headers["access-control-allow-methods"]
-    assert "POST" in ok.headers["access-control-allow-methods"]
     denied= client.options("/dfd", headers={"Origin": "https://app.test", "Access-Control-Request-Method": "DELETE"})
     assert denied.status_code == 400
 

@@ -26,7 +26,9 @@ WEEK_SECONDS= 7 * 24 * 3600
 CI_PASSING= {"success": True, "failure": False, "timed_out": False, "startup_failure": False}
 API = settings.github_api_url
 
-REPO_RE= re.compile(r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s#?]+?)(?:\.git)?(?:/.*)?$")
+REPO_RE= re.compile(
+    r"^https?://(?:www\.)?github\.com/([\w-]+)/((?!\.{1,2}(?:\.git)?(?:/|$))[\w.-]+?)(?:\.git)?(?:/.*)?$", re.ASCII
+)
 
 
 class GitHubError(Exception):
@@ -76,11 +78,8 @@ async def _get(client: httpx.AsyncClient, path: str, why: str= "", **params) -> 
 
 
 async def _count(client: httpx.AsyncClient, path: str, why: str= "", **params) -> int:
-    response= await _get(client, path, why, per_page=1, **params)
-    last= response.links.get("last")
-    if last:
-        return int(re.search(r"[?&]page=(\d+)", last["url"]).group(1))
-    return len(response.json())
+    count, _= await _count_head(client, path, why, **params)
+    return count
 
 
 async def _count_head(client: httpx.AsyncClient, path: str, why: str= "", **params) -> tuple[int, str | None]:
@@ -298,6 +297,12 @@ async def fetch_repository(owner: str, repo: str, token: str | None= None) -> di
     if info.get("private") and not token:
         raise GitHubError(404, "Repositório não encontrado ou privado")
     return {"full_name": info["full_name"], "private": bool(info.get("private")), "default_branch": info.get("default_branch")}
+
+
+async def ensure_public(owner: str, repo: str) -> None:
+    """Sem token do utilizador os pedidos levam o do servidor, que nunca pode abrir um repositório privado."""
+    if settings.github_token:
+        await fetch_repository(owner, repo)
 
 
 async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict:

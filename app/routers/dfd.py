@@ -11,13 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session, get_sessionmaker
 from app.models import User
+from app.routers.common import github_errors, public_status, take_lease
 from app.schemas.dfd import DfdGraph
 from app.services import analysis_stages, github_app, submodules
 from app.services.auth import optional_user
 from app.services.code_fetcher import FetchResult, download_archive, fetch_repository_files
 from app.services.dfd import build_dfd, parse_files
 from app.services.dfd_schema import to_schema
-from app.services.github import GitHubError, parse_repo_url
+from app.services.github import GitHubError, ensure_public, parse_repo_url
 from app.services.github_app import GitHubAppError
 from app.services.github_oauth import GitHubOAuthError
 from app.services.guard import Lease
@@ -102,6 +103,8 @@ async def _analyse_repository(
     if ref:
         extra["ref"]= ref
         options["ref"]= ref
+    if not token:
+        await ensure_public(owner, repo)
     fetched= await fetch_repository_files(
         owner, repo, progress=progress, token=token, archive_loader=lambda: download_archive(owner, repo, **extra), **options
     )
@@ -126,7 +129,7 @@ def _remember(guard, key: tuple, result: dict) -> None:
 
 def _failure(error: Exception) -> tuple[int, str] | None:
     if isinstance(error, GitHubError):
-        return error.status, error.message
+        return public_status(error), error.message
     if isinstance(error, httpx.HTTPError):
         return 502, "Falha ao contactar o GitHub"
     return None
@@ -159,10 +162,8 @@ async def _admit(
 ) -> _Admission:
     """O que vem antes de analisar: o endereço, a cache, o limite por cliente e a vaga. Falha com o código HTTP certo."""
     guard= request.app.state.guard
-    try:
+    with github_errors():
         owner, repo= parse_repo_url(url)
-    except GitHubError as e:
-        raise HTTPException(status_code=e.status, detail=e.message)
     if ref is not None and not submodules.valid_ref(ref):
         raise HTTPException(status_code=400, detail="Branch inválido")
     with_submodules= with_submodules and user is not None
@@ -184,12 +185,7 @@ async def _admit(
     if with_submodules:
         key= private_key
 
-    wait= guard.limiter.check(guard.client_id(request.client.host if request.client else None, request.headers.get("x-forwarded-for")))
-    if wait > 0:
-        raise HTTPException(status_code=429, detail="Demasiados pedidos: tente mais tarde", headers={"Retry-After": str(int(wait) + 1)})
-    lease= await guard.lease()
-    if lease is None:
-        raise HTTPException(status_code=503, detail="Servidor ocupado: tente mais tarde", headers={"Retry-After": "10"})
+    lease= await take_lease(request)
     return _Admission(key, owner, repo, group_by, None, lease, ref, with_submodules)
 
 
