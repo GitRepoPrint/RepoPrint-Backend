@@ -18,6 +18,7 @@ from app.models import (
     TeamMember,
     ThreatFinding,
     User,
+    UserAvatar,
     UserOAuth,
 )
 
@@ -138,6 +139,7 @@ async def build_account(session, email):
     session.add_all([
         UserOAuth(user_id=user.id, provider="github", provider_user_id=email, access_token=b"x"),
         TeamMember(team_id=team.id, user_id=user.id),
+        UserAvatar(user_id=user.id, image=b"x"),
         ActivityMetrics(analysis_run_id=run.id),
         DfdGraph(analysis_run_id=run.id, nodes=[], edges=[]),
         finding,
@@ -163,7 +165,7 @@ async def test_deleting_an_account_removes_everything_that_belongs_to_it(session
     await session.execute(delete(User).where(User.id== leaving.id))
     session.expire_all()
 
-    for model in (UserOAuth, Team, TeamMember, Repository, AnalysisRun, ActivityMetrics, DfdGraph, ThreatFinding, FalsePositiveFeedback, ChatConversation, ChatMessage):
+    for model in (UserOAuth, UserAvatar, Team, TeamMember, Repository, AnalysisRun, ActivityMetrics, DfdGraph, ThreatFinding, FalsePositiveFeedback, ChatConversation, ChatMessage):
         assert await count(session, model)== 1, model.__name__
     assert await count(session, User)== 1
     assert (await session.scalar(select(User.email)))== staying_email

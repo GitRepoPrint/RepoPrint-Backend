@@ -31,6 +31,7 @@ EXPECTED_TABLES= {
     "threat_findings",
     "users",
     "users_oauth",
+    "user_avatars",
 }
 
 

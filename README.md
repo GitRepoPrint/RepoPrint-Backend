@@ -1,6 +1,6 @@
 # RepoPrint-Backend
 
-FastAPI service that reads a public GitHub repository and returns what the frontend cannot compute in the browser.
+FastAPI service behind RepoPrint: accounts, Git statistics, the code-level data flow diagram, the repositories of each user, false positives and the analysis history. STRIDE and LINDDUN run in the frontend.
 
 ```sh
 uv sync
@@ -10,19 +10,30 @@ uv run pytest
 
 ## Endpoints
 
+Everything except `/health*` and `/dfd`, `/dfd/stream` needs `Authorization: Bearer <Keycloak access token>`.
+
 | Endpoint | Returns |
 |---|---|
-| `GET /health` | `{"status": "ok"}` |
-| `GET /github/activity?url=` | commit, contributor and pull-request metrics |
-| `GET /dfd?url=&group_by=directory\|file` | the code-level data flow diagram, as a graph (`docs/dfd-schema.md` in the root repository) |
-| `GET /dfd/stream?url=&group_by=` | the same analysis as NDJSON, one JSON line per event, so a page can show real progress (see below) |
-| `POST /repositories/{id}/history/snapshots` | records the analysis of one of your repositories: takes the diagram (`{"dfd": {...}}`, optional), adds the Git statistics itself. 201 if new, 200 if that commit was already recorded (see "Analysis history") |
-| `GET /repositories/{id}/history/snapshots` | the recorded analyses' summaries, newest first |
-| `GET /repositories/{id}/history/snapshots/{snapshot_id}` | one recorded analysis, decrypted: `payload.dfd` and `payload.git` |
-| `DELETE /repositories/{id}/history/snapshots/{snapshot_id}` | deletes one |
-| `GET /stride/false-positives?repository=` | the STRIDE threats you marked as false positives in a repository (the analysis itself runs in the frontend) |
-| `POST /stride/false-positives` | marks one: `{"repository", "threat": {"threat_id", "component_id", "category", ...}, "reason"}`. Marking the same threat again only updates the reason |
-| `DELETE /stride/false-positives/{id}` | unmarks one of yours |
+| `GET /health` | `{"status": "ok"}`, the process is alive |
+| `GET /health/db` | `200` if PostgreSQL answers, `503` otherwise |
+| `GET /health/ready` | PostgreSQL, Keycloak and MongoDB, each `ok`, `disabled` or `failed`; `503` if one failed |
+| `GET /me`, `PATCH /me`, `GET /me/export`, `DELETE /me` | your account: read it, change your name, download your data, delete it |
+| `GET /me/avatar`, `PUT /me/avatar`, `DELETE /me/avatar` | your photo (JPEG, up to 256 KB), only served to you |
+| `GET /github/connect`, `POST /github/callback`, `GET /github/status`, `DELETE /github/connection` | link and unlink your GitHub account |
+| `POST /github/signin/finish` | second step of signing in or up with GitHub |
+| `GET /github/activity?url=` | commit, contributor, pull-request, branch, CI and license data |
+| `GET /github/app/install`, `POST /github/app/callback`, `GET /github/app/status`, `DELETE /github/app/installations/{id}` | the GitHub App that reads private code |
+| `GET /dfd?url=&group_by=directory\|file` | the code-level data flow diagram, as a graph (`docs/dfd-schema.md` in the root repository). Login optional |
+| `GET /dfd/stream?url=&group_by=` | the same analysis as NDJSON, so a page can show real progress (see below). Login optional |
+| `GET /dfd/source?url=` | the configuration files of a private repository, from a single archive download |
+| `GET /repositories`, `POST /repositories`, `DELETE /repositories/{id}` | your repositories and the progress of their analysis |
+| `PUT /repositories/analysis/stride_linddun` | the frontend reports that STRIDE and LINDDUN finished or failed |
+| `GET`, `POST /repositories/{id}/history/snapshots` | recorded analyses, newest first; record one (201 if new, 200 if that commit was already recorded) |
+| `GET`, `DELETE /repositories/{id}/history/snapshots/{snapshot_id}` | read one, decrypted, or delete it |
+| `GET`, `POST /stride/false-positives`, `DELETE /stride/false-positives/{id}` | STRIDE threats you dismissed |
+| `GET`, `POST /linddun/false-positives`, `DELETE /linddun/false-positives/{id}` | LINDDUN threats you dismissed |
+
+`/dfd`, `/dfd/stream` and `/dfd/source` take `ref=` (branch, tag or commit; default `HEAD`). `/dfd` and `/dfd/stream` take `submodules=true` (signed in only): each GitHub submodule is analysed at its pinned commit, at most 8.
 
 ## Settings
 
@@ -30,7 +41,12 @@ Read from the environment or from a `.env` file.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GITHUB_TOKEN` | none | Raises GitHub's rate limit from 60 to 5,000 requests per hour. |
+| `GITHUB_TOKEN` | none | Raises GitHub's rate limit from 60 to 5,000 requests per hour. Read-only and public only: `/dfd` also uses it without login. |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | `localhost`, `5432`, `repoprint`, `repoprint`, none | PostgreSQL. |
+| `KEYCLOAK_ISSUER`, `KEYCLOAK_JWKS_URL`, `KEYCLOAK_AUDIENCE` | local realm, derived, `repoprint-api` | How tokens are validated. |
+| `KEYCLOAK_URL`, `KEYCLOAK_ADMIN_CLIENT_SECRET` | issuer, none | Admin API, to delete accounts. |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI`, `TOKEN_ENCRYPTION_KEY` | none, none, localhost, none | "Connect GitHub" OAuth App and the key that encrypts the tokens. |
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_APP_REDIRECT_URI` | none | GitHub App for private code. |
 | `ACTIVITY_CACHE_TTL_SECONDS` | `600` | How long `/github/activity` answers are cached in memory. |
 | `DFD_FETCH_METHOD` | `auto` | `auto` reads the code file by file (see "How the code is read"), falling back to the whole archive if that fails; `archive` always downloads the archive. |
 | `DFD_FETCH_CONCURRENCY` | `48` | Requests to `raw.githubusercontent.com` at the same time (only without a token). |
@@ -93,7 +109,8 @@ already cached is a single `result` line. If the client disconnects the work sto
 | `DFD_QUEUE_TIMEOUT_SECONDS` | `10` | How long a request waits for a free slot before getting `503` with `Retry-After`. |
 | `TRUST_FORWARDED_FOR` | `false` | Behind a reverse proxy every client arrives with the proxy's address, so set this to `true` to use `X-Forwarded-For` instead. Leave it `false` when the API is reachable directly: the header is then ignored, because a client could set it to anything. |
 
-There is still no authentication: every client is anonymous. When the platform's login exists, `/dfd` should require it.
+Login is optional on `/dfd`. A signed-in user can analyse a private repository when their GitHub account is linked and the GitHub App is installed on it; private results are cached per user.
+
 ## Analysis history
 
 Opening a repository's dashboard records that analysis, so it can be looked at later. An entry is a whole analysis: the data flow diagram and the Git statistics together. `POST .../snapshots` takes only the diagram, as `{"dfd": {"overview", "detail", "partial"}}`: the overview the browser infers from the configuration, the code graph when there was one, and whether the reading was incomplete. The server cannot rebuild it, so both graphs are validated strictly (shape, unique ids, connections between existing components, size) and must be about the repository it is recorded under. They are stored as the page uses them, so a saved analysis is shown by the same pages as a live one. The Git statistics always come from the server, through the same code as `GET /github/activity`, and anything the client sends for them is ignored.
@@ -153,7 +170,7 @@ Depois do `docker compose up`, a partir de `RepoPrint/`:
 | `docker compose logs migrate` | `Running upgrade ... initial schema` na primeira vez; nas seguintes, nenhuma linha `Running upgrade` (nada a aplicar) |
 | `curl localhost:8000/health/db` | `{"status":"ok"}` (`503` se o backend não chega à base de dados) |
 | `docker compose exec db pg_isready -U repoprint -d repoprint` | `accepting connections` |
-| `docker compose exec db psql -U repoprint -d repoprint -c '\dt'` | 14 linhas: as 13 tabelas e a `alembic_version` |
+| `docker compose exec db psql -U repoprint -d repoprint -c '\dt'` | 19 linhas: as 18 tabelas e a `alembic_version` |
 | `docker compose exec db psql -U repoprint -d repoprint -c 'select * from alembic_version'` | o id da última migração (o mesmo de `alembic heads`) |
 
 Se mudaste `POSTGRES_USER` ou `POSTGRES_DB` no `.env`, usa os teus valores nos comandos `-U` e `-d`. Também podes ligar um cliente gráfico a `localhost:5433` (a `POSTGRES_PORT`).
@@ -212,6 +229,8 @@ uv run alembic merge heads -m "merge"     # cria uma migração que as junta
 Faz commit da migração nova. Há um teste (`test_there_is_a_single_migration_head`) que falha enquanto houver mais do que uma.
 
 ### Testes
+
+Com um `GITHUB_TOKEN` no `backend/.env`, o teste que conta os pedidos ao GitHub falha: corre com `GITHUB_TOKEN= uv run pytest`.
 
 Os testes da base de dados correm em Postgres a sério e **apagam todas as tabelas**, por isso só correm se `DB_NAME` acabar em `_test`. Sem isso ficam saltados.
 

@@ -18,9 +18,10 @@ from app.models import (
     TeamMember,
     ThreatFinding,
     User,
+    UserAvatar,
     UserOAuth,
 )
-from app.services import audit, github_oauth, keycloak_admin
+from app.services import audit, avatars, github_oauth, keycloak_admin
 from app.services.history.store import SnapshotStore
 
 SECRET_COLUMNS= {"access_token", "refresh_token"}
@@ -62,6 +63,7 @@ async def export_user_data(session: AsyncSession, user: User, history_store: Sna
         "audit_logs": await rows(session, AuditLog, AuditLog.user_id == user.id),
         # só os metadados e o resumo de cada registo do histórico: o conteúdo cifrado fica de fora e abre-se pelo próprio histórico
         "history_snapshots": await history_store.export_for_user(str(user.id)) if history_store is not None else [],
+        "photo_jpeg_base64": await avatars.base64_of(session, user),
     }
 
 

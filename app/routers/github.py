@@ -50,9 +50,9 @@ async def finish_signin(body: SigninFinishIn, claims: dict= Depends(current_clai
 
 
 @router.get("/connect")
-async def connect(user: User= Depends(get_current_user)):
+async def connect(change: bool= False, user: User= Depends(get_current_user)):
     try:
-        return {"url": github_oauth.authorize_url(user.keycloak_sub)}
+        return {"url": github_oauth.authorize_url(user.keycloak_sub, choose_account=change)}
     except GitHubOAuthError as error:
         raise oauth_error(error)
 

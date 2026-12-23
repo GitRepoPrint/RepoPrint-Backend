@@ -6,10 +6,11 @@ from urllib.parse import urlencode
 import httpx
 import jwt
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import GitHubInstallation, User
+from app.models import GitHubInstallation, User, UserOAuth
 from app.services import audit, github_oauth
 from app.services.github import GitHubError, fetch_repository
 from app.services.github_oauth import GitHubOAuthError
@@ -130,6 +131,27 @@ async def user_installations(token: str) -> list[dict]:
     return found
 
 
+async def save_installation(session: AsyncSession, user: User, found: dict) -> None:
+    login= found["account"]["login"]
+    await session.execute(delete(GitHubInstallation).where(
+        GitHubInstallation.user_id == user.id,
+        GitHubInstallation.account_login == login,
+        GitHubInstallation.installation_id != found["id"],
+    ))
+    values= {
+        "account_login": login,
+        "account_type": found["account"]["type"],
+        "repository_selection": found.get("repository_selection", "selected"),
+        "failed_since": None,
+    }
+    await session.execute(
+        insert(GitHubInstallation)
+        .values(user_id=user.id, installation_id=found["id"], **values)
+        .on_conflict_do_update(index_elements=["user_id", "installation_id"], set_=values)
+    )
+    audit.record(session, "github_app.installed", user_id=user.id, details={"account": login})
+
+
 async def complete_install(session: AsyncSession, user: User, code: str, installation_id: int, state: str) -> str:
     ensure_configured()
     check_state(state, user.keycloak_sub)
@@ -137,25 +159,9 @@ async def complete_install(session: AsyncSession, user: User, code: str, install
     found= next((item for item in await user_installations(token) if item["id"] == installation_id), None)
     if found is None:
         raise GitHubAppError(403, "Esta instalação não pertence à tua conta do GitHub")
-    login= found["account"]["login"]
-    await session.execute(delete(GitHubInstallation).where(
-        GitHubInstallation.user_id == user.id,
-        GitHubInstallation.account_login == login,
-        GitHubInstallation.installation_id != installation_id,
-    ))
-    row= await session.scalar(select(GitHubInstallation).where(
-        GitHubInstallation.user_id == user.id, GitHubInstallation.installation_id == installation_id
-    ))
-    if row is None:
-        row= GitHubInstallation(user_id=user.id, installation_id=installation_id)
-        session.add(row)
-    row.account_login= login
-    row.account_type= found["account"]["type"]
-    row.repository_selection= found.get("repository_selection", "selected")
-    row.failed_since= None
-    audit.record(session, "github_app.installed", user_id=user.id, details={"account": login})
+    await save_installation(session, user, found)
     await session.commit()
-    return login
+    return found["account"]["login"]
 
 
 async def installation_for_repo(owner: str, repo: str) -> int | None:
@@ -216,11 +222,29 @@ async def still_installed(installation_id: int) -> bool | None:
     return False if response.status_code == 404 else None
 
 
-async def installations(session: AsyncSession, user: User) -> list[GitHubInstallation]:
-    rows= list(await session.scalars(
-        select(GitHubInstallation).where(GitHubInstallation.user_id == user.id).order_by(GitHubInstallation.created_at)
+async def own_installation(account: UserOAuth) -> dict | None:
+    try:
+        response= await api("GET", f"/users/{account.provider_username}/installation", token=app_jwt())
+    except GitHubAppError:
+        return None
+    if response.status_code != 200:
+        return None
+    found= response.json()
+    return found if str(found["account"]["id"]) == account.provider_user_id else None
+
+
+async def stored_installations(session: AsyncSession, user: User) -> list[GitHubInstallation]:
+    return list(await session.scalars(
+        select(GitHubInstallation)
+        .where(GitHubInstallation.user_id == user.id)
+        .order_by(GitHubInstallation.created_at)
+        .execution_options(populate_existing=True)
     ))
-    if not rows or not configured():
+
+
+async def installations(session: AsyncSession, user: User) -> list[GitHubInstallation]:
+    rows= await stored_installations(session, user)
+    if not configured():
         return rows
     now= datetime.now(timezone.utc)
     kept= []
@@ -235,15 +259,43 @@ async def installations(session: AsyncSession, user: User) -> list[GitHubInstall
             continue
         kept.append(row)
     await session.commit()
-    return kept
+    account= await github_oauth.connection(session, user.id)
+    if account is None or not account.provider_username:
+        return kept
+    if any(is_own_account(row, account.provider_username) and row.failed_since is None for row in kept):
+        return kept
+    found= await own_installation(account)
+    if found is None:
+        return kept
+    await save_installation(session, user, found)
+    await session.commit()
+    return await stored_installations(session, user)
+
+
+async def own_login(session: AsyncSession, user: User) -> str | None:
+    connection= await github_oauth.connection(session, user.id)
+    return connection.provider_username if connection else None
+
+
+def is_own_account(row: GitHubInstallation, login: str | None) -> bool:
+    return row.account_type == "User" and login is not None and row.account_login.lower() == login.lower()
+
+
+async def uninstall(installation_id: int) -> None:
+    response= await api("DELETE", f"/app/installations/{installation_id}", token=app_jwt())
+    if response.status_code not in (204, 404):
+        raise GitHubAppError(502, "O GitHub não desinstalou a app. Tenta outra vez.")
 
 
 async def remove(session: AsyncSession, user: User, installation_id: int) -> bool:
-    result= await session.execute(delete(GitHubInstallation).where(
+    row= await session.scalar(select(GitHubInstallation).where(
         GitHubInstallation.user_id == user.id, GitHubInstallation.installation_id == installation_id
-    ).returning(GitHubInstallation.id))
-    removed= result.first() is not None
-    if removed:
-        audit.record(session, "github_app.removed", user_id=user.id)
+    ))
+    if row is None:
+        return False
+    if configured() and is_own_account(row, await own_login(session, user)):
+        await uninstall(installation_id)
+    await session.delete(row)
+    audit.record(session, "github_app.removed", user_id=user.id)
     await session.commit()
-    return removed
+    return True

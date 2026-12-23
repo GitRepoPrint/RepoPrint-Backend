@@ -28,6 +28,13 @@ class UserOAuth(IdMixin, CreatedAtMixin, Base):
     refresh_token: Mapped[bytes | None]= mapped_column(LargeBinary)
 
 
+class UserAvatar(IdMixin, CreatedAtMixin, Base):
+    __tablename__= "user_avatars"
+
+    user_id: Mapped[uuid.UUID]= foreign_key("users.id", unique=True)
+    image: Mapped[bytes]= mapped_column(LargeBinary)
+
+
 class GitHubInstallation(IdMixin, CreatedAtMixin, Base):
     __tablename__= "github_installations"
     __table_args__= (UniqueConstraint("user_id", "installation_id"),)

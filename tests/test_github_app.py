@@ -35,9 +35,12 @@ class FakeGitHubApp:
     def __init__(self):
         self.visible= {777: {"id": 777, "account": {"login": "org", "type": "Organization"}, "repository_selection": "selected"}}
         self.on_repo= {"org/Priv": 777}
+        self.personal= {}
         self.gone= set()
         self.private= {"org/Priv"}
         self.oauth_sees= {"org/Priv", "pub/Lic"}
+        self.uninstalled= []
+        self.uninstall_status= 204
         self.token_requests= []
         self.token_bearers= []
         self.tarball_calls= []
@@ -61,6 +64,10 @@ class FakeGitHubApp:
         if path== "/user/installations":
             visible= list(self.visible.values()) if auth== "ghu_user" else []
             return httpx.Response(200, json={"installations": visible})
+        if path.startswith("/users/") and path.endswith("/installation"):
+            jwt.decode(auth, APP_KEY.public_key(), algorithms=["RS256"])
+            found= self.personal.get(path.split("/")[2])
+            return httpx.Response(200, json=found) if found else httpx.Response(404)
         if path.startswith("/repos/org/") and path.endswith("/tarball"):
             if auth != INSTALL_TOKEN:
                 return httpx.Response(404)
@@ -77,6 +84,9 @@ class FakeGitHubApp:
             self.token_requests.append(json.loads(request.content))
             self.token_bearers.append(auth)
             return httpx.Response(404) if installation in self.gone else httpx.Response(201, json={"token": INSTALL_TOKEN})
+        if request.method== "DELETE" and path.startswith("/app/installations/"):
+            self.uninstalled.append(int(path.split("/")[3]))
+            return httpx.Response(self.uninstall_status)
         if path.startswith("/app/installations/"):
             installation= int(path.split("/")[3])
             return httpx.Response(404) if installation in self.gone else httpx.Response(200, json={"id": installation})
@@ -215,7 +225,7 @@ async def test_status_lists_the_installations_and_hides_nothing_secret(client, s
     assert response.json()== {
         "configured": True,
         "installations": [
-            {"installation_id": 777, "account_login": "org", "account_type": "Organization", "repository_selection": "selected", "failing": False}
+            {"installation_id": 777, "account_login": "org", "account_type": "Organization", "repository_selection": "selected", "failing": False, "own_account": False}
         ],
     }
 
@@ -263,6 +273,99 @@ async def test_removing_deletes_only_the_callers_row(client, session, fake):
 
     assert other.status_code== 404 and own.status_code== 204
     assert await rows(session)== []
+
+
+async def install_on_personal_account(client, session, fake, *, owner, connected_as):
+    fake.visible[777]["account"]= {"login": owner, "type": "User"}
+    await finish(client, await install_state(client))
+    user= await session.scalar(select(User))
+    if connected_as:
+        session.add(UserOAuth(
+            user_id=user.id, provider="github", provider_user_id="101",
+            provider_username=connected_as, access_token=github_oauth.encrypt(USER_OAUTH),
+        ))
+        await session.flush()
+
+
+async def test_removing_from_the_own_personal_account_uninstalls_on_github(client, session, fake):
+    await install_on_personal_account(client, session, fake, owner="Ana-GH", connected_as="ana-gh")
+
+    status= await client.get("/github/app/status", headers=headers())
+    response= await client.delete("/github/app/installations/777", headers=headers())
+
+    assert status.json()["installations"][0]["own_account"] is True
+    assert response.status_code== 204
+    assert fake.uninstalled== [777] and await rows(session)== []
+
+
+@pytest.mark.parametrize("connected_as", ["bia-gh", None])
+async def test_removing_never_uninstalls_from_someone_elses_account(client, session, fake, connected_as):
+    await install_on_personal_account(client, session, fake, owner="ana-gh", connected_as=connected_as)
+
+    response= await client.delete("/github/app/installations/777", headers=headers())
+
+    assert response.status_code== 204
+    assert fake.uninstalled== [] and await rows(session)== []
+
+
+async def test_removing_from_an_organization_keeps_it_installed_on_github(client, session, fake):
+    await finish(client, await install_state(client))
+
+    await client.delete("/github/app/installations/777", headers=headers())
+
+    assert fake.uninstalled== [] and await rows(session)== []
+
+
+async def test_a_failed_uninstall_keeps_the_installation_listed(client, session, fake):
+    await install_on_personal_account(client, session, fake, owner="ana-gh", connected_as="ana-gh")
+    fake.uninstall_status= 500
+
+    response= await client.delete("/github/app/installations/777", headers=headers())
+
+    assert response.status_code== 502 and len(await rows(session))== 1
+
+
+def personal_installation(installation_id=900, owner_id="gh-sub-1"):
+    return {"id": installation_id, "account": {"id": owner_id, "login": "gh-sub-1", "type": "User"}, "repository_selection": "all"}
+
+
+async def test_status_finds_an_app_installed_outside_repoprint(client, session, fake):
+    await make_user(session)
+    fake.personal["gh-sub-1"]= personal_installation()
+
+    first= await client.get("/github/app/status", headers=headers())
+    second= await client.get("/github/app/status", headers=headers())
+
+    assert first.json()["installations"]== second.json()["installations"]== [
+        {"installation_id": 900, "account_login": "gh-sub-1", "account_type": "User", "repository_selection": "all", "failing": False, "own_account": True}
+    ]
+    assert len(await rows(session))== 1
+
+
+async def test_status_ignores_a_login_that_now_belongs_to_someone_else(client, session, fake):
+    await make_user(session)
+    fake.personal["gh-sub-1"]= personal_installation(owner_id="outra-pessoa")
+
+    assert (await client.get("/github/app/status", headers=headers())).json()["installations"]== []
+
+
+async def test_status_finds_nothing_without_a_connected_github_account(client, session, fake):
+    await make_user(session, oauth=False)
+    fake.personal["gh-sub-1"]= personal_installation()
+
+    assert (await client.get("/github/app/status", headers=headers())).json()["installations"]== []
+
+
+async def test_status_replaces_an_own_installation_that_was_made_again(client, session, fake):
+    user= await make_user(session)
+    session.add(GitHubInstallation(user_id=user.id, installation_id=800, account_login="gh-sub-1", account_type="User", repository_selection="all"))
+    await session.flush()
+    fake.gone.add(800)
+    fake.personal["gh-sub-1"]= personal_installation()
+
+    listed= (await client.get("/github/app/status", headers=headers())).json()["installations"]
+
+    assert [(item["installation_id"], item["failing"]) for item in listed]== [(900, False)]
 
 
 async def test_every_app_endpoint_needs_a_token(client):

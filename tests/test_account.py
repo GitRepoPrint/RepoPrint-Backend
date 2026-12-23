@@ -144,13 +144,13 @@ async def test_the_first_login_is_recorded_once(client, session):
     assert log.user_id is not None and log.details is None
 
 
-async def test_a_changed_email_and_name_follow_keycloak(client, session):
+async def test_a_changed_email_follows_keycloak_and_the_name_stays(client, session):
     first= (await client.get("/me", headers=bearer(make_token()))).json()
 
     second= (await client.get("/me", headers=bearer(make_token(email="nova@example.com", name="Ana Silva")))).json()
 
     assert second["id"]== first["id"]
-    assert (second["email"], second["name"])== ("nova@example.com", "Ana Silva")
+    assert (second["email"], second["name"])== ("nova@example.com", "ana")
 
 
 async def test_a_changed_email_that_belongs_to_someone_else_is_refused(client, session):

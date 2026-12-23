@@ -67,13 +67,11 @@ async def current_claims(credentials: HTTPAuthorizationCredentials | None= Depen
         raise HTTPException(503, "Serviço de autenticação indisponível")
 
 
-async def sync_profile(session: AsyncSession, user: User, claims: dict) -> None:
+async def sync_email(session: AsyncSession, user: User, claims: dict) -> None:
     email= claims.get("email") or user.email
-    name= claims.get("name") or claims.get("preferred_username") or user.name
-    if (email, name)== (user.email, user.name):
+    if email== user.email:
         return
     user.email= email
-    user.name= name
     try:
         await session.commit()
     except IntegrityError:
@@ -97,7 +95,7 @@ async def find_or_create_user(claims: dict, session: AsyncSession) -> User:
     sub= claims["sub"]
     user= await session.scalar(select(User).where(User.keycloak_sub== sub))
     if user:
-        await sync_profile(session, user, claims)
+        await sync_email(session, user, claims)
         return user
     email= claims.get("email")
     if not email:
