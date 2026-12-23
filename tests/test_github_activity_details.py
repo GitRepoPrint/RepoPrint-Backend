@@ -78,6 +78,33 @@ async def test_ci_reports_the_latest_completed_run(install, conclusion, passing)
     assert data["ci"]== {"provider": "GitHub Actions", "conclusion": conclusion, "passing": passing, "ran_at": "2026-10-20T10:00:00Z"}
 
 
+def ci_run(workflow, conclusion, sha="new", event="push", at="2026-12-18T12:48:30Z"):
+    return {"workflow_id": workflow, "conclusion": conclusion, "head_sha": sha, "event": event, "updated_at": at}
+
+
+NOTIFY= ci_run(9, "skipped", event="workflow_run")
+
+
+@pytest.mark.parametrize("runs, passing, conclusion", [
+    ([NOTIFY, NOTIFY, ci_run(1, "success"), ci_run(2, "success")], True, "success"),
+    ([NOTIFY, ci_run(1, "success"), ci_run(2, "failure")], False, "failure"),
+    ([ci_run(9, "success", event="workflow_run"), ci_run(2, "failure")], False, "failure"),
+    ([ci_run(2, "success"), ci_run(2, "failure")], True, "success"),
+    ([ci_run(1, "success"), ci_run(1, "failure", sha="old")], True, "success"),
+    ([ci_run(8, "success", event="dynamic"), ci_run(1, "failure", sha="old")], False, "failure"),
+    ([ci_run(1, "cancelled"), ci_run(1, "success", sha="old")], True, "success"),
+])
+async def test_ci_status_comes_from_the_runs_that_say_something(install, runs, passing, conclusion):
+    install(FakeGitHub(ci=runs))
+    ci= (await fetch_activity("o", "r"))["ci"]
+    assert (ci["passing"], ci["conclusion"])== (passing, conclusion)
+
+
+async def test_ci_status_is_unknown_when_nothing_tested_the_code(install):
+    install(FakeGitHub(ci=[NOTIFY, ci_run(8, "success", event="dynamic")]))
+    assert (await fetch_activity("o", "r"))["ci"] is None
+
+
 @pytest.mark.parametrize("options", [{"ci": None}, {"ci": "missing"}, {"actions_forbidden": True}])
 async def test_ci_is_none_without_runs_or_access(install, options):
     install(FakeGitHub(**options))

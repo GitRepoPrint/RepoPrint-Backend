@@ -281,7 +281,10 @@ class FakeGitHub:
             return httpx.Response(403)
         if self.ci== "missing":
             return httpx.Response(404)
-        runs= [{"conclusion": self.ci, "updated_at": "2026-10-20T10:00:00Z"}] if self.ci else []
+        if isinstance(self.ci, list):
+            runs= self.ci
+        else:
+            runs= [{"conclusion": self.ci, "updated_at": "2026-10-20T10:00:00Z"}] if self.ci else []
         return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs})
 
     def _pulls(self, params):

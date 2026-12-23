@@ -24,6 +24,8 @@ query($owner: String!, $name: String!, $prs: Int!, $reviews: Int!) {
 """
 WEEK_SECONDS= 7 * 24 * 3600
 CI_PASSING= {"success": True, "failure": False, "timed_out": False, "startup_failure": False}
+CI_RUNS= 50
+CI_IGNORED_EVENTS= {"workflow_run", "dynamic"}  # notificações e automatismos do GitHub
 API = settings.github_api_url
 
 REPO_RE= re.compile(
@@ -168,16 +170,24 @@ def review_participation(prs: list[dict], login: str) -> float | None:
 
 
 async def _ci(client: httpx.AsyncClient, base: str, branch: str) -> dict | None:
-    response= await _get(client, f"{base}/actions/runs", "Latest completed CI run on the default branch", branch=branch, status="completed", per_page=1)
-    runs= response.json().get("workflow_runs") or []
+    """O estado do commit mais recente com resultado: falha se algum workflow falhou. Runs saltados ou cancelados não contam."""
+    response= await _get(client, f"{base}/actions/runs", "Latest completed CI runs on the default branch", branch=branch, status="completed", per_page=CI_RUNS)
+    runs= [run for run in response.json().get("workflow_runs") or [] if run.get("event") not in CI_IGNORED_EVENTS]
     if not runs:
         return None
-    conclusion= runs[0].get("conclusion")
+    decisive= [run for run in runs if run.get("conclusion") in CI_PASSING]
+    chosen= (decisive or runs)[0]
+    latest: dict= {}
+    for run in decisive:
+        if run.get("head_sha")== chosen.get("head_sha"):
+            latest.setdefault(run.get("workflow_id"), run)
+    chosen= next((run for run in latest.values() if not CI_PASSING[run["conclusion"]]), chosen)
+    conclusion= chosen.get("conclusion")
     return {
         "provider": "GitHub Actions",
         "conclusion": conclusion,
         "passing": CI_PASSING.get(conclusion),
-        "ran_at": runs[0].get("updated_at"),
+        "ran_at": chosen.get("updated_at"),
     }
 
 
