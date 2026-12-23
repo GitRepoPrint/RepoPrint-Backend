@@ -1,6 +1,6 @@
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 
 class LinddunEvidence(BaseModel):
@@ -25,12 +25,4 @@ class LinddunFalsePositiveIn(BaseModel):
     repository: str= Field(min_length=1, max_length=500)
     threat: LinddunThreat
     reason: str | None= Field(default=None, max_length=2000)
-
-
-class LinddunFalsePositiveOut(BaseModel):
-    model_config= ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    threat_id: str
-    component_id: str
-    reason: str | None
+    shared: uuid.UUID | None= None

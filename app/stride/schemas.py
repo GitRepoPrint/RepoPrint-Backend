@@ -1,7 +1,7 @@
 import uuid
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 StrideCategory= Literal[
     "Spoofing", "Tampering", "Repudiation", "Information Disclosure", "Denial of Service", "Elevation of Privilege",
@@ -31,12 +31,4 @@ class StrideFalsePositiveIn(BaseModel):
     repository: str= Field(min_length=1, max_length=500)
     threat: StrideThreat
     reason: str | None= Field(default=None, max_length=2000)
-
-
-class StrideFalsePositiveOut(BaseModel):
-    model_config= ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    threat_id: str
-    component_id: str
-    reason: str | None
+    shared: uuid.UUID | None= None
