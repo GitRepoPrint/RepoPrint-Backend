@@ -1,28 +1,11 @@
-import uuid
+from pydantic import Field
 
-from pydantic import BaseModel, Field
-
-
-class LinddunEvidence(BaseModel):
-    detail: str= Field(max_length=1000)
-    file: str | None= Field(default=None, max_length=1000)
-    line: int | None= None
+from app.schemas.false_positive import FalsePositiveIn, Threat
 
 
-class LinddunThreat(BaseModel):
-    """A ameaça que o motor (no frontend, src/linddun) detetou. Só o que interessa guardar: o texto da carta é oficial."""
-
+class LinddunThreat(Threat):
     threat_id: str= Field(pattern=r"^(L|I|Nr|D|DD|U|Nc)[1-5]$")
-    component_id: str= Field(min_length=1, max_length=1000)
-    component_name: str | None= Field(default=None, max_length=1000)
-    file_path: str | None= Field(default=None, max_length=1000)
-    source: str | None= Field(default=None, max_length=1000)
-    target: str | None= Field(default=None, max_length=1000)
-    evidence: list[LinddunEvidence]= Field(default_factory=list, max_length=500)
 
 
-class LinddunFalsePositiveIn(BaseModel):
-    repository: str= Field(min_length=1, max_length=500)
+class LinddunFalsePositiveIn(FalsePositiveIn):
     threat: LinddunThreat
-    reason: str | None= Field(default=None, max_length=2000)
-    shared: uuid.UUID | None= None

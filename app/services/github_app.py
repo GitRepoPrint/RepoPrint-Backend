@@ -21,7 +21,6 @@ JWT_SECONDS= 540
 GRACE_DAYS= 7
 MAX_INSTALLATION_PAGES= 5
 NOT_INSTALLED= "app_not_installed"
-RECONNECT= "A ligação ao GitHub deixou de ser válida. Liga a conta outra vez."
 
 
 class GitHubAppError(Exception):
@@ -97,27 +96,6 @@ async def api(method: str, path: str, *, token: str, json: dict | None= None, pa
         raise GitHubAppError(502, "Falha ao contactar o GitHub")
 
 
-async def exchange_code(code: str) -> str:
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            response= await client.post(
-                f"{settings.github_oauth_url}/login/oauth/access_token",
-                headers={"Accept": "application/json"},
-                data={
-                    "client_id": settings.github_app_client_id,
-                    "client_secret": settings.github_app_client_secret.get_secret_value(),
-                    "code": code,
-                    "redirect_uri": settings.github_app_redirect_uri,
-                },
-            )
-    except httpx.HTTPError:
-        raise GitHubAppError(502, "Falha ao contactar o GitHub")
-    token= response.json().get("access_token") if response.status_code == 200 else None
-    if not token:
-        raise GitHubAppError(400, "O GitHub recusou o código de autorização")
-    return token
-
-
 async def user_installations(token: str) -> list[dict]:
     found: list[dict]= []
     for page in range(1, MAX_INSTALLATION_PAGES + 1):
@@ -155,7 +133,9 @@ async def save_installation(session: AsyncSession, user: User, found: dict) -> N
 async def complete_install(session: AsyncSession, user: User, code: str, installation_id: int, state: str) -> str:
     ensure_configured()
     check_state(state, user.keycloak_sub)
-    token= await exchange_code(code)
+    token= await github_oauth.exchange_code(
+        code, settings.github_app_client_id, settings.github_app_client_secret, settings.github_app_redirect_uri, GitHubAppError
+    )
     found= next((item for item in await user_installations(token) if item["id"] == installation_id), None)
     if found is None:
         raise GitHubAppError(403, "Esta instalação não pertence à tua conta do GitHub")
@@ -200,7 +180,7 @@ async def private_token(session: AsyncSession, user: User, owner: str, repo: str
             return None
         if error.status == 401:
             await github_oauth.drop_connection(session, user.id)
-            raise GitHubOAuthError(409, RECONNECT)
+            raise GitHubOAuthError(409, github_oauth.RECONNECT)
         raise
     if not info["private"]:
         return None

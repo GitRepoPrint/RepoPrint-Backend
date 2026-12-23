@@ -3,7 +3,7 @@ import re
 import statistics
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 import httpx
 from app.config import settings
 
@@ -24,9 +24,16 @@ query($owner: String!, $name: String!, $prs: Int!, $reviews: Int!) {
 """
 WEEK_SECONDS= 7 * 24 * 3600
 CI_PASSING= {"success": True, "failure": False, "timed_out": False, "startup_failure": False}
+CI_RUNS= 50
+CI_IGNORED_EVENTS= {"workflow_run", "dynamic"}  # notificações e automatismos do GitHub
+SONAR_API= "https://sonarcloud.io"
+SONAR_APP= "sonarqubecloud"
+SONAR_KEY_RE= re.compile(r"[\w.:-]{1,400}", re.ASCII)
 API = settings.github_api_url
 
-REPO_RE= re.compile(r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s#?]+?)(?:\.git)?(?:/.*)?$")
+REPO_RE= re.compile(
+    r"^https?://(?:www\.)?github\.com/([\w-]+)/((?!\.{1,2}(?:\.git)?(?:/|$))[\w.-]+?)(?:\.git)?(?:/.*)?$", re.ASCII
+)
 
 
 class GitHubError(Exception):
@@ -76,11 +83,8 @@ async def _get(client: httpx.AsyncClient, path: str, why: str= "", **params) -> 
 
 
 async def _count(client: httpx.AsyncClient, path: str, why: str= "", **params) -> int:
-    response= await _get(client, path, why, per_page=1, **params)
-    last= response.links.get("last")
-    if last:
-        return int(re.search(r"[?&]page=(\d+)", last["url"]).group(1))
-    return len(response.json())
+    count, _= await _count_head(client, path, why, **params)
+    return count
 
 
 async def _count_head(client: httpx.AsyncClient, path: str, why: str= "", **params) -> tuple[int, str | None]:
@@ -169,17 +173,54 @@ def review_participation(prs: list[dict], login: str) -> float | None:
 
 
 async def _ci(client: httpx.AsyncClient, base: str, branch: str) -> dict | None:
-    response= await _get(client, f"{base}/actions/runs", "Latest completed CI run on the default branch", branch=branch, status="completed", per_page=1)
-    runs= response.json().get("workflow_runs") or []
+    """O estado do commit mais recente com resultado: falha se algum workflow falhou. Runs saltados ou cancelados não contam."""
+    response= await _get(client, f"{base}/actions/runs", "Latest completed CI runs on the default branch", branch=branch, status="completed", per_page=CI_RUNS)
+    runs= [run for run in response.json().get("workflow_runs") or [] if run.get("event") not in CI_IGNORED_EVENTS]
     if not runs:
         return None
-    conclusion= runs[0].get("conclusion")
+    decisive= [run for run in runs if run.get("conclusion") in CI_PASSING]
+    chosen= (decisive or runs)[0]
+    latest: dict= {}
+    for run in decisive:
+        if run.get("head_sha")== chosen.get("head_sha"):
+            latest.setdefault(run.get("workflow_id"), run)
+    chosen= next((run for run in latest.values() if not CI_PASSING[run["conclusion"]]), chosen)
+    conclusion= chosen.get("conclusion")
     return {
         "provider": "GitHub Actions",
         "conclusion": conclusion,
         "passing": CI_PASSING.get(conclusion),
-        "ran_at": runs[0].get("updated_at"),
+        "ran_at": chosen.get("updated_at"),
     }
+
+
+async def _sonar_project(client: httpx.AsyncClient, base: str, sha: str) -> str | None:
+    response= await _get(client, f"{base}/commits/{sha}/check-runs", "Checks of the newest commit, to find its SonarCloud project", per_page=100)
+    for run in response.json().get("check_runs") or []:
+        if (run.get("app") or {}).get("slug")!= SONAR_APP:
+            continue
+        key= parse_qs(urlsplit(run.get("details_url") or "").query).get("id", [""])[0]
+        if SONAR_KEY_RE.fullmatch(key):
+            return key
+    return None
+
+
+async def _sonar_coverage(project: str, branch: str) -> float | None:
+    """Cliente à parte: o token do GitHub não sai daqui."""
+    try:
+        async with httpx.AsyncClient(base_url=SONAR_API, timeout=10) as client:
+            response= await client.get("/api/measures/component", params={"component": project, "metricKeys": "coverage", "branch": branch})
+        if response.status_code!= 200:
+            return None
+        value= float(next(m["value"] for m in response.json()["component"]["measures"] if m["metric"]== "coverage"))
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, StopIteration):
+        return None
+    return value if 0 <= value <= 100 else None
+
+
+async def _coverage(client: httpx.AsyncClient, base: str, sha: str | None, branch: str) -> float | None:
+    project= await _optional(_sonar_project(client, base, sha)) if sha else None
+    return await _sonar_coverage(project, branch) if project else None
 
 
 def branch_rules(branch: str, detail: dict, rules: list[dict] | None) -> dict:
@@ -300,6 +341,12 @@ async def fetch_repository(owner: str, repo: str, token: str | None= None) -> di
     return {"full_name": info["full_name"], "private": bool(info.get("private")), "default_branch": info.get("default_branch")}
 
 
+async def ensure_public(owner: str, repo: str) -> None:
+    """Sem token do utilizador os pedidos levam o do servidor, que nunca pode abrir um repositório privado."""
+    if settings.github_token:
+        await fetch_repository(owner, repo)
+
+
 async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict:
     now= datetime.now(timezone.utc)
     since_90= now - timedelta(days=90)
@@ -328,11 +375,12 @@ async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict
             commits_90d= await _count(client, f"{base}/commits", "Commits of the last 90 days, counted because the sample hit the cap", since=since_90.isoformat())
         else:
             commits_90d= len(commit_sample)
-        branches, ci, rules, merged_reviews= await asyncio.gather(
+        branches, ci, rules, merged_reviews, coverage= await asyncio.gather(
             _optional(_branches(client, base, info["default_branch"])),
             _optional(_ci(client, base, info["default_branch"])),
             _optional(_branch_rules(client, base, info["default_branch"])),
             _optional(_merged_reviews(client, owner, repo)),
+            _coverage(client, base, head_sha, info["default_branch"]),
         )
 
     contributors= contributor_ranking(commit_sample)
@@ -367,6 +415,7 @@ async def fetch_activity(owner: str, repo: str, token: str | None= None) -> dict
         "license": {"spdx_id": info["license"].get("spdx_id"), "name": info["license"].get("name")} if info.get("license") else None,
         "branches": branches,
         "ci": ci,
+        "coverage": coverage,
         "weekly_commits": weekly_commits(commit_sample, now, window_start),
         "punch_card": punch_card(commit_sample),
         "recent_prs": recent_prs(closed_prs),

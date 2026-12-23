@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
 from app.models import Repository, User
+from app.routers.common import github_errors
 from app.routers.history import UNAVAILABLE, optional_history_store
 from app.schemas.repository import AnalysisOut, RepositoryIn, RepositoryOut, StrideLinddunReportIn
 from app.services import analysis_stages, audit, background_analysis, github_oauth
@@ -19,7 +20,6 @@ from app.services.history.store import SnapshotStore
 
 router= APIRouter(prefix="/repositories", tags=["repositories"])
 
-RECONNECT= "A ligação ao GitHub deixou de ser válida. Liga a conta outra vez."
 DUPLICATE= "Este repositório já está associado"
 NOT_FOUND= "Repositório não encontrado"
 
@@ -34,10 +34,8 @@ async def list_repositories(user: User= Depends(get_current_user), session: Asyn
 
 @router.post("", response_model=RepositoryOut, status_code=201)
 async def associate(body: RepositoryIn, request: Request, background: BackgroundTasks, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
-    try:
+    with github_errors():
         owner, repo= parse_repo_url(body.url)
-    except GitHubError as error:
-        raise HTTPException(error.status, error.message)
     token= None
     try:
         token= await github_oauth.user_token(session, user.id)
@@ -47,7 +45,7 @@ async def associate(body: RepositoryIn, request: Request, background: Background
     except GitHubError as error:
         if error.status== 401 and token:
             await github_oauth.drop_connection(session, user.id)
-            raise HTTPException(409, RECONNECT)
+            raise HTTPException(409, github_oauth.RECONNECT)
         raise HTTPException(502 if error.status== 401 else error.status, error.message)
     except httpx.HTTPError:
         raise HTTPException(502, "Falha ao contactar o GitHub")
@@ -82,10 +80,8 @@ async def associate(body: RepositoryIn, request: Request, background: Background
 @router.put("/analysis/stride_linddun", response_model=AnalysisOut)
 async def report_stride_linddun(body: StrideLinddunReportIn, user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
     """O frontend avisa que o STRIDE e o LINDDUN acabaram ou falharam. Só para repositórios associados à conta."""
-    try:
+    with github_errors():
         url= canonical_repo_url(body.repository)
-    except GitHubError as error:
-        raise HTTPException(error.status, error.message)
     analysis= await analysis_stages.report(session, user, url, body.status)
     if analysis is None:
         raise HTTPException(404, NOT_FOUND)

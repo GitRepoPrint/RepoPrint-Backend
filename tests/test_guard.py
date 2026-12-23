@@ -105,8 +105,8 @@ class TestClientId:
     def test_uses_the_connection_address_by_default(self):
         assert self.guard(False).client_id("1.2.3.4", "9.9.9.9") == "1.2.3.4"
 
-    def test_uses_the_first_forwarded_address_only_when_told_to_trust_it(self):
-        assert self.guard(True).client_id("10.0.0.1", "9.9.9.9, 10.0.0.1") == "9.9.9.9"
+    def test_uses_the_last_forwarded_address_only_when_told_to_trust_it(self):
+        assert self.guard(True).client_id("10.0.0.1", "6.6.6.6, 9.9.9.9") == "9.9.9.9"
         assert self.guard(True).client_id("10.0.0.1", None) == "10.0.0.1"
         assert self.guard(True).client_id("10.0.0.1", " , ") == "10.0.0.1"
 

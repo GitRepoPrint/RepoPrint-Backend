@@ -4,7 +4,7 @@ from functools import lru_cache
 
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pymongo import AsyncMongoClient
 from pymongo.errors import PyMongoError
 from sqlalchemy import select
@@ -14,6 +14,7 @@ from app.config import settings
 from app.db.session import get_session
 from app.models import Repository, User
 from app.routers import github as github_router
+from app.routers.common import check_limit
 from app.schemas.history import RecordSnapshotIn, SnapshotDetailOut, SnapshotOut
 from app.services import audit
 from app.services.auth import get_current_user
@@ -122,9 +123,7 @@ async def record_snapshot(
     session: AsyncSession= Depends(get_session),
 ):
     """Guarda a análise que o utilizador acabou de ver. Se já há uma recente do mesmo commit com tudo isto, devolve-a (200) em vez de repetir."""
-    wait= _limiter(request).check(str(user.id))
-    if wait > 0:
-        raise HTTPException(429, "Demasiados pedidos: tente mais tarde", headers={"Retry-After": str(int(wait) + 1)})
+    check_limit(_limiter(request), str(user.id))
     user_id, repository_id= _ids(user, repository)
     payloads= {"git": await produce_git(request, user, session, repository)}
     if body.dfd is not None:

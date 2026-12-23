@@ -7,7 +7,7 @@ from app.services.history.codec import PayloadTooLarge
 from app.services.history.crypto import HistoryCryptoError, Keyring
 from app.services.history.kinds import PARTS, InvalidPart, WrongRepository
 from app.services.history.service import HistoryService
-from app.services.history.store import InMemorySnapshotStore
+from memory_store import InMemorySnapshotStore
 
 pytestmark= pytest.mark.anyio
 

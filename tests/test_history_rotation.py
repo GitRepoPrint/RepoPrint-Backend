@@ -6,7 +6,8 @@ import pytest
 
 from app.services.history.crypto import Keyring, aad_for
 from app.services.history.rotation import RotationReport, rotate_history_keys
-from app.services.history.store import InMemorySnapshotStore, SnapshotRecord
+from app.services.history.store import SnapshotRecord
+from memory_store import InMemorySnapshotStore
 
 pytestmark= pytest.mark.anyio
 

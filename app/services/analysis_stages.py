@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AnalysisStage, Repository, User
-from app.schemas.repository import STAGES, AnalysisOut
+from app.schemas.repository import AnalysisOut
 
 RUNNING= "running"
 COMPLETED= "completed"
@@ -34,6 +34,14 @@ def bound(session: AsyncSession) -> SessionFactory:
     return open_session
 
 
+async def _save(session: AsyncSession, repository_id: uuid.UUID, stage: str, **values) -> None:
+    await session.execute(
+        insert(AnalysisStage)
+        .values(repository_id=repository_id, stage=stage, **values)
+        .on_conflict_do_update(constraint="uq_analysis_stages_repository_id_stage", set_=values)
+    )
+
+
 class StageRun:
     """`fresh`: o trabalho é feito agora. Falso quando o resultado vem da cache, e então um DFD não repõe o STRIDE/LINDDUN."""
 
@@ -53,12 +61,7 @@ class StageRun:
                 self.repository_id= await session.scalar(select(Repository.id).where(Repository.user_id== self.user.id, Repository.url== self.url))
                 if self.repository_id is None:
                     return
-                now= datetime.now(timezone.utc)
-                await session.execute(
-                    insert(AnalysisStage)
-                    .values(repository_id=self.repository_id, stage=self.stage, status=RUNNING, started_at=now)
-                    .on_conflict_do_update(constraint="uq_analysis_stages_repository_id_stage", set_={"status": RUNNING, "started_at": now})
-                )
+                await _save(session, self.repository_id, self.stage, status=RUNNING, started_at=datetime.now(timezone.utc))
                 if self.stage== "dfd" and self.fresh:
                     # Um DFD novo: o STRIDE/LINDDUN que se avisou era sobre o anterior, por isso volta a "pending"
                     await session.execute(delete(AnalysisStage).where(AnalysisStage.repository_id== self.repository_id, AnalysisStage.stage== STRIDE_LINDDUN))
@@ -102,11 +105,7 @@ async def mark_completed(open_session: SessionFactory, user: User | None, owner:
 async def mark_running(session: AsyncSession, repository_id: uuid.UUID, stages: tuple[str, ...]) -> None:
     now= datetime.now(timezone.utc)
     for stage in stages:
-        await session.execute(
-            insert(AnalysisStage)
-            .values(repository_id=repository_id, stage=stage, status=RUNNING, started_at=now)
-            .on_conflict_do_update(constraint="uq_analysis_stages_repository_id_stage", set_={"status": RUNNING, "started_at": now})
-        )
+        await _save(session, repository_id, stage, status=RUNNING, started_at=now)
     await session.commit()
 
 
@@ -126,12 +125,7 @@ async def report(session: AsyncSession, user: User, url: str, status: str) -> An
     dfd= await session.scalar(select(AnalysisStage.status).where(*stage_of("dfd")).with_for_update())
     if dfd== COMPLETED and await session.scalar(select(AnalysisStage.status).where(*stage_of(STRIDE_LINDDUN)))!= COMPLETED:
         now= datetime.now(timezone.utc)
-        values= {"status": status, "started_at": now, "completed_at": now if status== COMPLETED else None}
-        await session.execute(
-            insert(AnalysisStage)
-            .values(repository_id=repository_id, stage=STRIDE_LINDDUN, **values)
-            .on_conflict_do_update(constraint="uq_analysis_stages_repository_id_stage", set_=values)
-        )
+        await _save(session, repository_id, STRIDE_LINDDUN, status=status, started_at=now, completed_at=now if status== COMPLETED else None)
     await session.commit()
     return (await states(session, [repository_id]))[repository_id]
 

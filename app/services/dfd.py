@@ -287,7 +287,7 @@ def build_dfd(parsed: list[ParsedFile], group_by: str= "directory") -> dict:
 
     flows= []
     for found in analyzer.flows(visible_routes)[:MAX_FLOWS]:
-        route, handler, start= found["route"], found["handler"], group(found["file"])
+        route, start= found["route"], group(found["file"])
         resources= []
         for resource_id, entry in sorted(found["reach"].items())[:MAX_FLOW_RESOURCES]:
             resource= entry["resource"]

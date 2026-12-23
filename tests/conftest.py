@@ -173,7 +173,7 @@ def count_response(count):
 
 
 class FakeGitHub:
-    def __init__(self, *, total=1200, last_90d=300, sample=(), closed=(), open_prs=3, open_issues_count=10, pulls=True, empty=False, missing=False, limited=False, private=False, unauthorized=False, canonical=None, branches=None, ci="success", license_="MIT", actions_forbidden=False, branch_protection=None, rules=None, rules_status=200, reviews=None, graphql_status=200, graphql_errors=False):
+    def __init__(self, *, total=1200, last_90d=300, sample=(), closed=(), open_prs=3, open_issues_count=10, pulls=True, empty=False, missing=False, limited=False, private=False, unauthorized=False, canonical=None, branches=None, ci="success", license_="MIT", actions_forbidden=False, branch_protection=None, rules=None, rules_status=200, reviews=None, graphql_status=200, graphql_errors=False, checks=(), sonar=None):
         self.canonical= canonical
         self.branches= [{"name": "main", "protected": True}, {"name": "develop", "protected": False}] if branches is None else branches
         self.ci= ci
@@ -198,18 +198,24 @@ class FakeGitHub:
         self.missing= missing
         self.limited= limited
         self.calls= []
+        self.checks= checks
+        self.sonar= sonar
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
         path= request.url.path
         params= dict(request.url.params)
 
+        if request.url.host== "sonarcloud.io":
+            return self._sonar(request)
         if self.unauthorized:
             return httpx.Response(401)
         if self.limited:
             return httpx.Response(403, headers={"x-ratelimit-remaining": "0"})
         if self.missing:
             return httpx.Response(404)
+        if path.endswith("/check-runs"):
+            return self._checks()
         if path.endswith("/commits"):
             return self._commits(params)
         if path.endswith("/pulls"):
@@ -276,12 +282,27 @@ class FakeGitHub:
         headers= {"Link": '<https://api.github.com/repos/o/r/branches?per_page=100&page=2>; rel="next"'} if len(items) > 100 else {}
         return httpx.Response(200, json=page, headers=headers)
 
+    def _checks(self):
+        if isinstance(self.checks, int):
+            return httpx.Response(self.checks)
+        return httpx.Response(200, json={"total_count": len(self.checks), "check_runs": self.checks})
+
+    def _sonar(self, request):
+        if isinstance(self.sonar, httpx.HTTPError):
+            raise self.sonar
+        if isinstance(self.sonar, httpx.Response):
+            return self.sonar
+        return httpx.Response(200, json=self.sonar) if self.sonar else httpx.Response(404)
+
     def _runs(self):
         if self.actions_forbidden:
             return httpx.Response(403)
         if self.ci== "missing":
             return httpx.Response(404)
-        runs= [{"conclusion": self.ci, "updated_at": "2026-10-20T10:00:00Z"}] if self.ci else []
+        if isinstance(self.ci, list):
+            runs= self.ci
+        else:
+            runs= [{"conclusion": self.ci, "updated_at": "2026-10-20T10:00:00Z"}] if self.ci else []
         return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": runs})
 
     def _pulls(self, params):

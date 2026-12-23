@@ -1,10 +1,12 @@
 import hashlib
 import time
 import uuid
+from typing import Callable
 from urllib.parse import urlencode
 
 import httpx
 import jwt
+from pydantic import SecretStr
 from sqlalchemy import Text, delete, func, literal, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +20,7 @@ PROVIDER= "github"
 SCOPE= "repo"
 STATE_SECONDS= 600
 STATE_PURPOSE= "github-connect"
+RECONNECT= "A ligação ao GitHub deixou de ser válida. Liga a conta outra vez."
 
 
 class GitHubOAuthError(Exception):
@@ -66,24 +69,26 @@ def check_state(state: str, sub: str) -> None:
         raise GitHubOAuthError(400, "O pedido de ligação ao GitHub é inválido ou expirou")
 
 
-async def exchange_code(code: str) -> str:
+async def exchange_code(
+    code: str, client_id: str, client_secret: SecretStr, redirect_uri: str, failure: Callable[[int, str], Exception]
+) -> str:
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             response= await client.post(
                 f"{settings.github_oauth_url}/login/oauth/access_token",
                 headers={"Accept": "application/json"},
                 data={
-                    "client_id": settings.github_client_id,
-                    "client_secret": settings.github_client_secret.get_secret_value(),
+                    "client_id": client_id,
+                    "client_secret": client_secret.get_secret_value(),
                     "code": code,
-                    "redirect_uri": settings.github_redirect_uri,
+                    "redirect_uri": redirect_uri,
                 },
             )
     except httpx.HTTPError:
-        raise GitHubOAuthError(502, "Falha ao contactar o GitHub")
+        raise failure(502, "Falha ao contactar o GitHub")
     token= response.json().get("access_token") if response.status_code == 200 else None
     if not token:
-        raise GitHubOAuthError(400, "O GitHub recusou o código de autorização")
+        raise failure(400, "O GitHub recusou o código de autorização")
     return token
 
 
@@ -123,7 +128,7 @@ async def token_of_other_account(session: AsyncSession, existing: UserOAuth | No
 async def connect(session: AsyncSession, user: User, code: str, state: str) -> str:
     ensure_configured()
     check_state(state, user.keycloak_sub)
-    token= await exchange_code(code)
+    token= await exchange_code(code, settings.github_client_id, settings.github_client_secret, settings.github_redirect_uri, GitHubOAuthError)
     account_id, login= await github_account(token)
     existing= await connection(session, user.id)
     previous= await token_of_other_account(session, existing, account_id)

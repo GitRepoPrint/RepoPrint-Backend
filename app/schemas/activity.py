@@ -67,6 +67,7 @@ class ActivityMetrics(BaseModel):
     license: LicenseInfo | None= None
     branches: BranchInfo | None= None
     ci: CiInfo | None= None
+    coverage: float | None= None
     weekly_commits: list[int] | None= None
     punch_card: list[list[int]] | None= None
     recent_prs: list[RecentPr]= []

@@ -47,7 +47,7 @@ Read from the environment or from a `.env` file.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GITHUB_TOKEN` | none | Raises GitHub's rate limit from 60 to 5,000 requests per hour. Read-only and public only: `/dfd` also uses it without login. |
+| `GITHUB_TOKEN` | none | Raises GitHub's rate limit from 60 to 5,000 requests per hour. Read-only and public only: `/dfd` also uses it without login, and first asks GitHub if the repository is public. |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | `localhost`, `5432`, `repoprint`, `repoprint`, none | PostgreSQL. |
 | `KEYCLOAK_ISSUER`, `KEYCLOAK_JWKS_URL`, `KEYCLOAK_AUDIENCE` | local realm, derived, `repoprint-api` | How tokens are validated. |
 | `KEYCLOAK_URL`, `KEYCLOAK_ADMIN_CLIENT_SECRET` | issuer, none | Admin API, to delete accounts. |
@@ -113,7 +113,7 @@ already cached is a single `result` line. If the client disconnects the work sto
 | `DFD_RATE_WINDOW_SECONDS` | `60` | The window. |
 | `DFD_MAX_CONCURRENT` | `2` | Analyses running at the same time. |
 | `DFD_QUEUE_TIMEOUT_SECONDS` | `10` | How long a request waits for a free slot before getting `503` with `Retry-After`. |
-| `TRUST_FORWARDED_FOR` | `false` | Behind a reverse proxy every client arrives with the proxy's address, so set this to `true` to use `X-Forwarded-For` instead. Leave it `false` when the API is reachable directly: the header is then ignored, because a client could set it to anything. |
+| `TRUST_FORWARDED_FOR` | `false` | Behind a reverse proxy every client arrives with the proxy's address, so set this to `true` to use the last address in `X-Forwarded-For` instead (the one the proxy wrote; this assumes a single proxy). Leave it `false` when the API is reachable directly: the header is then ignored, because a client could set it to anything. |
 
 Login is optional on `/dfd`. A signed-in user can analyse a private repository when their GitHub account is linked and the GitHub App is installed on it; private results are cached per user.
 

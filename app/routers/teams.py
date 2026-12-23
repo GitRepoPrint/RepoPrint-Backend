@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db.session import get_session
 from app.models import Repository, Team, TeamInvite, TeamMember, TeamPermission, TeamRepository, TeamTransfer, User
+from app.routers.common import check_limit
 from app.routers.history import UNAVAILABLE, get_history_service
 from app.schemas.team import (
     AcceptInviteIn,
@@ -58,9 +59,7 @@ def limited(request: Request, user: User= Depends(get_current_user)) -> None:
     limiter= getattr(request.app.state, "invite_limiter", None)
     if limiter is None:
         limiter= request.app.state.invite_limiter= RateLimiter(INVITE_LIMIT, INVITE_WINDOW_SECONDS)
-    wait= limiter.check(str(user.id))
-    if wait > 0:
-        raise HTTPException(429, "Demasiados pedidos: tente mais tarde", headers={"Retry-After": str(int(wait) + 1)})
+    check_limit(limiter, str(user.id))
 
 
 async def owned_teams(session: AsyncSession, user: User) -> list[OwnedTeamOut]:

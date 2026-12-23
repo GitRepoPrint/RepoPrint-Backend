@@ -52,13 +52,17 @@ def parse_gitmodules(text: str) -> dict[str, str]:
     return urls
 
 
+def _named(owner: str, repo: str) -> tuple[str, str] | None:
+    return None if {owner, repo} & {".", ".."} else (owner, repo)
+
+
 def resolve_url(url: str, parent_owner: str) -> tuple[str, str] | None:
     for pattern in (HTTPS, SSH):
         found= pattern.match(url)
         if found:
-            return found["owner"], found["repo"]
+            return _named(found["owner"], found["repo"])
     relative= RELATIVE.match(url)
-    return (parent_owner, relative["repo"]) if relative else None
+    return _named(parent_owner, relative["repo"]) if relative else None
 
 
 def find_submodules(gitlinks: list[dict], gitmodules: str | None, parent_owner: str) -> list[Submodule]:

@@ -41,7 +41,7 @@ async def _dfd(guard: DfdGuard, open_session: analysis_stages.SessionFactory, us
             return
         result= await dfd_router._analyse_repository(owner, repo, "directory", token=token)
         key= (owner.lower(), repo.lower(), "directory")
-        guard.cache.set(("private", str(user.id), *key) if token else key, result)
+        dfd_router._remember(guard, ("private", str(user.id), *key) if token else key, result)
         await run.end(True)
     except GitHubAppError as error:
         await run.end(False, analysis_stages.NEEDS_APP if error.code== github_app.NOT_INSTALLED else analysis_stages.FAILED)
