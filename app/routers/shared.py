@@ -50,6 +50,14 @@ async def opened(session: AsyncSession, user: User, shared: SharedRepository, se
     return SnapshotDetailOut(**limited_to(found.record, allowed), payload={name: value for name, value in found.payload.items() if name in allowed})
 
 
+async def with_history(session: AsyncSession, user: User, repository_id: uuid.UUID) -> SharedRepository:
+    async with team_errors(session):
+        shared= await teams.readable(session, user.id, repository_id)
+    if not shared.history_parts:
+        raise HTTPException(404, NOT_FOUND)
+    return shared
+
+
 @router.get("", response_model=list[SharedRepositoryOut])
 async def list_shared(user: User= Depends(get_current_user), session: AsyncSession= Depends(get_session)):
     return [described(shared) for shared in await teams.shared_with(session, user.id)]
@@ -81,11 +89,8 @@ async def shared_history(
     session: AsyncSession= Depends(get_session),
     service: HistoryService= Depends(get_history_service),
 ):
-    async with team_errors(session):
-        shared= await teams.readable(session, user.id, repository_id)
+    shared= await with_history(session, user, repository_id)
     allowed= shared.history_parts
-    if not allowed:
-        raise HTTPException(404, NOT_FOUND)
     with mongo_errors():
         records= await service.list(str(shared.repository.user_id), str(repository_id))
     response.headers["Cache-Control"]= "no-store"
@@ -101,11 +106,8 @@ async def shared_snapshot(
     session: AsyncSession= Depends(get_session),
     service: HistoryService= Depends(get_history_service),
 ):
-    async with team_errors(session):
-        shared= await teams.readable(session, user.id, repository_id)
+    shared= await with_history(session, user, repository_id)
     allowed= shared.history_parts
-    if not allowed:
-        raise HTTPException(404, NOT_FOUND)
     info= described(shared)
     response.headers["Cache-Control"]= "no-store"
     return {**info, "permissions": {"git_stats": "git" in allowed, "threats": "dfd" in allowed}, "snapshot": await opened(session, user, shared, service, str(snapshot_id), allowed)}

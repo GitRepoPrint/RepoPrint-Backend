@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from app.db.session import get_session
+from app.db.session import get_engine, get_session, get_sessionmaker
 from main import app
 
 
@@ -14,6 +14,9 @@ async def broken_session():
 
 
 def test_database_health_is_ok_when_the_database_answers(database):
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+
     response= TestClient(app).get("/health/db")
 
     assert response.status_code== 200

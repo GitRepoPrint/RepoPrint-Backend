@@ -5,7 +5,8 @@ import pytest
 from pymongo import AsyncMongoClient
 
 from app.config import settings
-from app.services.history.store import WRAPPING, InMemorySnapshotStore, MongoSnapshotStore, SnapshotRecord
+from app.services.history.store import WRAPPING, MongoSnapshotStore, SnapshotRecord
+from memory_store import InMemorySnapshotStore
 
 pytestmark= pytest.mark.anyio
 

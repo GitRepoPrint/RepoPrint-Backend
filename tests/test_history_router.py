@@ -15,9 +15,9 @@ from app.services.auth import get_current_user
 from app.services.guard import RateLimiter
 from app.services.history.crypto import Keyring
 from app.services.history.service import HistoryService
-from app.services.history.store import InMemorySnapshotStore
 from main import app
 
+from memory_store import InMemorySnapshotStore
 from test_history_service import activity, big_graph, dfd, graph, overview
 
 pytestmark= pytest.mark.anyio

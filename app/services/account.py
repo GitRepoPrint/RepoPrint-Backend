@@ -22,7 +22,6 @@ from app.models import (
     TeamTransfer,
     ThreatFinding,
     User,
-    UserAvatar,
     UserOAuth,
 )
 from app.services import audit, avatars, github_oauth, keycloak_admin

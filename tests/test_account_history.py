@@ -14,8 +14,9 @@ from app.routers import repositories as repositories_router
 from app.routers.history import optional_history_store
 from app.services import account, github_oauth, keycloak_admin
 from app.services.auth import current_claims, get_current_user
-from app.services.history.store import InMemorySnapshotStore, SnapshotRecord
+from app.services.history.store import SnapshotRecord
 from main import app
+from memory_store import InMemorySnapshotStore
 
 pytestmark= pytest.mark.anyio
 

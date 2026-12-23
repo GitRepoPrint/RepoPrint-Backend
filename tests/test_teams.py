@@ -14,10 +14,10 @@ from app.routers.teams import optional_history_service
 from app.services import teams
 from app.services.history.crypto import Keyring
 from app.services.history.service import HistoryService
-from app.services.history.store import InMemorySnapshotStore
 from app.stride.models import StrideFalsePositive
 from main import app
 
+from memory_store import InMemorySnapshotStore
 from test_account import deleted_in_keycloak
 from test_auth import bearer, client, keycloak, make_token
 from test_github_oauth import connect_as, github_app, hub

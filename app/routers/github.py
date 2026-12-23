@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session, get_sessionmaker
 from app.models import User
+from app.routers.common import github_errors
 from app.schemas.activity import ActivityMetrics
 from app.services import analysis_stages, audit, github_oauth, keycloak_admin
 from app.services.auth import current_claims, find_or_create_user, get_current_user
@@ -17,7 +18,6 @@ from app.services.github_oauth import GitHubOAuthError
 router= APIRouter(prefix="/github", tags=["github"])
 
 OUTCOMES= {404: "not_found", 429: "rate_limited"}
-RECONNECT= "A ligação ao GitHub deixou de ser válida. Liga a conta outra vez."
 
 
 class CallbackIn(BaseModel):
@@ -86,10 +86,8 @@ async def get_activity(
     user: User= Depends(get_current_user),
     session: AsyncSession= Depends(get_session),
 ):
-    try:
+    with github_errors():
         owner, repo= parse_repo_url(url)
-    except GitHubError as e:
-        raise HTTPException(status_code=e.status, detail=e.message)
 
     outcome= "error"
     token= None
@@ -105,7 +103,7 @@ async def get_activity(
         outcome= OUTCOMES.get(e.status, "error")
         if e.status== 401 and token:
             await github_oauth.drop_connection(session, user.id)
-            raise HTTPException(status_code=409, detail=RECONNECT)
+            raise HTTPException(status_code=409, detail=github_oauth.RECONNECT)
         raise HTTPException(status_code=502 if e.status== 401 else e.status, detail=e.message)
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="Falha ao contactar o GitHub")
