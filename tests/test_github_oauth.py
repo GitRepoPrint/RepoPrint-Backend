@@ -93,6 +93,14 @@ async def test_connect_url_asks_for_the_repo_scope_with_a_signed_state(client, h
     assert claims["sub"]== "sub-1"
 
 
+async def test_only_changing_account_asks_github_for_the_account_picker(client, hub):
+    plain= await client.get("/github/connect", headers=bearer(make_token()))
+    change= await client.get("/github/connect", params={"change": "true"}, headers=bearer(make_token()))
+
+    assert "prompt" not in parse_qs(urlparse(plain.json()["url"]).query)
+    assert parse_qs(urlparse(change.json()["url"]).query)["prompt"]== ["select_account"]
+
+
 async def test_connect_is_unavailable_without_configuration(client):
     response= await client.get("/github/connect", headers=bearer(make_token()))
 
@@ -156,6 +164,16 @@ async def test_connecting_again_replaces_the_token(client, session, hub):
     assert len(await stored(session))== 1
     user= await session.scalar(select(User))
     assert await github_oauth.user_token(session, user.id)== "gho_ana2"
+    assert hub.revoked== []
+
+
+async def test_changing_to_another_account_revokes_the_previous_one(client, session, hub):
+    await connect_as(client, hub, "code-ana")
+    await connect_as(client, hub, "code-bia")
+
+    assert [item["body"] for item in hub.revoked]== [{"access_token": "gho_ana"}]
+    user= await session.scalar(select(User))
+    assert await github_oauth.user_token(session, user.id)== "gho_bia"
 
 
 @pytest.mark.parametrize("mode", ["tampered", "expired", "other_user", "wrong_purpose"])

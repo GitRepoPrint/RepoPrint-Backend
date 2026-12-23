@@ -39,7 +39,7 @@ def state_key() -> bytes:
     return hashlib.sha256(b"github-oauth-state:" + encryption_key().encode()).digest()
 
 
-def authorize_url(sub: str) -> str:
+def authorize_url(sub: str, choose_account: bool= False) -> str:
     ensure_configured()
     state= jwt.encode(
         {"sub": sub, "purpose": STATE_PURPOSE, "exp": int(time.time()) + STATE_SECONDS},
@@ -52,6 +52,7 @@ def authorize_url(sub: str) -> str:
         "scope": SCOPE,
         "state": state,
         "allow_signup": "false",
+        **({"prompt": "select_account"} if choose_account else {}),
     })
     return f"{settings.github_oauth_url}/login/oauth/authorize?{query}"
 
@@ -110,12 +111,22 @@ async def connection(session: AsyncSession, user_id: uuid.UUID) -> UserOAuth | N
     return await session.scalar(select(UserOAuth).where(UserOAuth.user_id == user_id, UserOAuth.provider == PROVIDER))
 
 
+async def token_of_other_account(session: AsyncSession, existing: UserOAuth | None, account_id: str) -> str | None:
+    if existing is None or existing.provider_user_id == account_id:
+        return None
+    try:
+        return await user_token(session, existing.user_id)
+    except GitHubOAuthError:
+        return None
+
+
 async def connect(session: AsyncSession, user: User, code: str, state: str) -> str:
     ensure_configured()
     check_state(state, user.keycloak_sub)
     token= await exchange_code(code)
     account_id, login= await github_account(token)
     existing= await connection(session, user.id)
+    previous= await token_of_other_account(session, existing, account_id)
     try:
         if existing:
             existing.provider_user_id= account_id
@@ -134,6 +145,8 @@ async def connect(session: AsyncSession, user: User, code: str, state: str) -> s
     except IntegrityError:
         await session.rollback()
         raise GitHubOAuthError(409, "Esta conta do GitHub já está ligada a outro utilizador")
+    if previous:
+        await revoke(previous)
     return login
 
 
